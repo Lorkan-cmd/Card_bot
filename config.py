@@ -9,7 +9,9 @@ ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()]
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN не установлен в .env файле")
 
-DATABASE_PATH = "collector_bot.db"
+DATA_DIR = os.getenv('DATA_DIR', '/app/data')
+os.makedirs(DATA_DIR, exist_ok=True)
+DATABASE_PATH = os.path.join(DATA_DIR, 'collector_bot.db')
 COLLECT_COOLDOWN = 4 * 60 * 60
 
 RARITY_CHANCES = {
