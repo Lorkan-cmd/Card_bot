@@ -44,23 +44,23 @@ GOLDEN_TIMER_REDUCTION = 2 * 60 * 60
 
 SETS = {
     'budget': {
-        'name': '🟤 Бюджетный набор', 'price': 40, 'min': 1, 'max': 3,
+        'name': '🟤 Бюджетный набор', 'price': 50, 'min': 1, 'max': 3,
         'rarities': ['common', 'uncommon'], 'bonus': {}
     },
     'standard': {
-        'name': '⚪ Стандартный набор', 'price': 100, 'min': 2, 'max': 5,
+        'name': '⚪ Стандартный набор', 'price': 120, 'min': 2, 'max': 5,
         'rarities': ['common', 'uncommon', 'rare'], 'bonus': {}
     },
     'premium': {
-        'name': '🔵 Премиум набор', 'price': 340, 'min': 4, 'max': 7,
+        'name': '🔵 Премиум набор', 'price': 370, 'min': 4, 'max': 7,
         'rarities': ['common', 'uncommon', 'rare', 'epic', 'legendary'], 'bonus': {}
     },
     'collection': {
-        'name': '🟣 Коллекционный набор', 'price': 2300, 'min': 6, 'max': 9,
+        'name': '🟣 Коллекционный набор', 'price': 2500, 'min': 6, 'max': 9,
         'rarities': ['rare', 'epic', 'legendary', 'mythical', 'divine'], 'bonus': {'divine': 2}
     },
     'unique': {
-        'name': '🟡 Уникальный набор', 'price': 7000, 'min': 10, 'max': 15,
+        'name': '🟡 Уникальный набор', 'price': 7800, 'min': 10, 'max': 15,
         'rarities': ['epic', 'legendary', 'mythical', 'divine', 'secret'], 'bonus': {'divine': 2, 'secret': 2}
     },
 }

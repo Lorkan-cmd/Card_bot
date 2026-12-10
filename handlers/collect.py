@@ -1,10 +1,12 @@
 import html
 import random
+from datetime import datetime, timedelta
+
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InputMediaPhoto
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from datetime import datetime, timedelta
+
 from database.db import (
     get_user, update_last_collect,
     add_card_to_user, get_user_cards_count, get_total_cards_count,
@@ -12,7 +14,8 @@ from database.db import (
     complete_daily_task, increment_cards_today, get_cards_today,
     get_mage_boost, set_mage_boost, get_premium_level,
     get_random_card_by_rarity_with_bonus, multiply_tokens_by_premium,
-    get_active_seasonal_events, get_card_by_id
+    get_active_seasonal_events, get_card_by_id,
+    check_achievements, ACHIEVEMENTS
 )
 from config import RARITY_EMOJI, RARITY_NAMES, CARD_PRICES
 
@@ -31,12 +34,10 @@ async def handle_collect(message: Message):
     if not user:
         await message.answer("Сначала нажми /start")
         return
-
     cooldown = await get_effective_cooldown(uid)
     state = await get_market_state(uid)
     propusk = state[1] if state else 0
     packages = state[4] if state else 0
-
     last_collect = user[5]
     if last_collect:
         next_time = datetime.fromisoformat(last_collect) + timedelta(seconds=cooldown)
@@ -51,27 +52,17 @@ async def handle_collect(message: Message):
                 reply_markup=builder.as_markup() if propusk > 0 else None
             )
             return
-
     draws = 1 + packages
-
-    # Маг: +1 карточка
     mage = await get_mage_boost(uid)
     if mage:
         draws += 1
         await set_mage_boost(uid, False)
-
-    # Премиум уровень для бонуса к шансам
     level = await get_premium_level(uid)
-
-    # Активные сезонные ивенты
     seasonal_events = await get_active_seasonal_events()
-
     cards = []
     seasonal_cards = []
     total_tokens = 0
-
     for _ in range(draws):
-        # Проверяем сезонные ивенты
         seasonal_dropped = False
         for event in seasonal_events:
             eid, ename, card_id, chance, starts, ends = event
@@ -86,11 +77,8 @@ async def handle_collect(message: Message):
                     seasonal_cards.append((artwork, artist, image_url, rarity, price, ename))
                     seasonal_dropped = True
                     break
-
         if seasonal_dropped:
             continue
-
-        # Обычная карточка
         card = await get_random_card_by_rarity_with_bonus(level)
         if not card:
             break
@@ -100,32 +88,23 @@ async def handle_collect(message: Message):
         price = await multiply_tokens_by_premium(uid, price)
         total_tokens += price
         cards.append((artwork, artist, image_url, rarity, price))
-
     if not cards and not seasonal_cards:
         await message.answer("😔 Пока в коллекции нет карточек. Администратор скоро добавит!")
         return
-
     await add_tokens(uid, total_tokens)
     await update_last_collect(uid)
-    # Очки турнира
     from handlers.tournament import award_tournament_points
     await award_tournament_points(uid, 'collect')
-
-    # Проверка ежедневных заданий
     await increment_cards_today(uid)
     cards_count = await get_cards_today(uid)
     await complete_daily_task(uid, 'first_card_today')
     if cards_count >= 3:
         await complete_daily_task(uid, 'three_cards_today')
-
     user_count = await get_user_cards_count(uid)
     total_count = await get_total_cards_count()
-
-    # Формируем сообщение
     all_cards = cards + seasonal_cards
     if len(all_cards) == 1:
-        artwork, artist, image_url, rarity, price = all_cards[0][0], all_cards[0][1], all_cards[0][2], all_cards[0][3], \
-        all_cards[0][4]
+        artwork, artist, image_url, rarity, price = all_cards[0][:5]
         rd = f"{RARITY_EMOJI.get(rarity, '⚪')} {RARITY_NAMES.get(rarity, rarity)}"
         caption = (
             f"🎴 <b>Новая карточка!</b>\n\n<b>{html.escape(artwork)}</b>\n"
@@ -139,7 +118,7 @@ async def handle_collect(message: Message):
         media = []
         lines = []
         for i, c in enumerate(all_cards, 1):
-            artwork, artist, image_url, rarity, price = c[0], c[1], c[2], c[3], c[4]
+            artwork, artist, image_url, rarity, price = c[:5]
             rd = f"{RARITY_EMOJI.get(rarity, '⚪')} {RARITY_NAMES.get(rarity, rarity)}"
             safe_art = html.escape(artwork)
             safe_artist = html.escape(artist)
@@ -150,9 +129,10 @@ async def handle_collect(message: Message):
             media.append(InputMediaPhoto(media=image_url, caption=caption, parse_mode="HTML"))
             line = f"{i}. {rd} <b>{safe_art}</b> — {safe_artist} (+{price} 🪙)"
             if event_name:
-                line += f" 🎄"
+                line += " 🎄"
             lines.append(line)
-        await message.answer_media_group(media=media)
+        for i in range(0, len(media), 10):
+            await message.answer_media_group(media=media[i:i + 10])
         await message.answer(
             f"📦 <b>Получено карточек: {len(all_cards)}</b>\n\n"
             + "\n".join(lines)
@@ -160,6 +140,10 @@ async def handle_collect(message: Message):
               f"📊 В коллекции: {user_count} / {total_count}",
             parse_mode="HTML"
         )
+    unlocked = await check_achievements(uid)
+    if unlocked:
+        names = ", ".join(ACHIEVEMENTS[k]['name'] for k in unlocked)
+        await message.answer(f"🏆 <b>Новое достижение:</b> {names}", parse_mode="HTML")
 
 
 @router.message(Command("collect"))

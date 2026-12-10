@@ -6,7 +6,6 @@ from config import ADMIN_IDS
 from database.db import add_user, get_user, process_referral, get_market_state
 
 logger = logging.getLogger(__name__)
-
 router = Router()
 
 
@@ -18,6 +17,7 @@ def main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
         [KeyboardButton(text="🗺️ Экспедиция"), KeyboardButton(text="🎁 Подарки")],
         [KeyboardButton(text="👥 Пригласить"), KeyboardButton(text="👤 Профиль")],
         [KeyboardButton(text="🎟️ Промокод"), KeyboardButton(text="💰 Баланс")],
+        [KeyboardButton(text="🆘 Поддержка")],
     ]
     if user_id in ADMIN_IDS:
         rows.append([KeyboardButton(text="🛠 Админ")])
@@ -29,12 +29,9 @@ async def cmd_start(message: Message):
     user_id = message.from_user.id
     username = message.from_user.username or ""
     first_name = message.from_user.first_name or ""
-
     logger.info(f"📥 Получен /start от user_id={user_id}, username=@{username}")
-
     existing_user = await get_user(user_id)
     logger.info(f"Проверка в БД: existing_user={existing_user}")
-
     referrer_id = None
     if message.text and len(message.text.split()) > 1:
         param = message.text.split()[1]
@@ -44,17 +41,14 @@ async def cmd_start(message: Message):
                 logger.info(f"🔗 Реферальная ссылка: referrer_id={referrer_id}")
             except ValueError:
                 logger.warning(f"Неверный формат реферальной ссылки: {param}")
-
     if not existing_user:
         logger.info(f"➕ Регистрирую нового пользователя: {user_id}")
         await add_user(user_id, username, first_name)
-
         check = await get_user(user_id)
         if check:
             logger.info(f"✅ Пользователь {user_id} успешно добавлен в БД")
         else:
             logger.error(f"❌ ОШИБКА: пользователь {user_id} НЕ добавился после add_user!")
-
         referral_text = ""
         if referrer_id:
             result = await process_referral(user_id, referrer_id)
@@ -79,7 +73,6 @@ async def cmd_start(message: Message):
                     logger.error(f"Не удалось уведомить реферера {referrer_id}: {e}")
             else:
                 logger.warning(f"Реферал не обработан: {result['reason']}")
-
         text = (
             f"👋 Привет, {first_name}!\n\n"
             "Добро пожаловать в бота коллекционера!\n"
@@ -90,7 +83,6 @@ async def cmd_start(message: Message):
     else:
         logger.info(f"👤 Пользователь {user_id} уже есть в БД")
         text = f"👋 С возвращением, {first_name}!\nКнопки меню внизу 👇"
-
     await message.answer(text, reply_markup=main_keyboard(user_id), parse_mode="HTML")
     logger.info(f"📤 Ответ отправлен пользователю {user_id}")
 
@@ -109,15 +101,12 @@ async def text_inventory(message: Message):
     timer = state[2] if state else 0
     golden = state[3] if state else 0
     package = state[4] if state else 0
-
-    from database.db import get_set_count, get_effective_cooldown
-    from config import SETS
-
+    from database.db import get_set_count, get_case_count, get_effective_cooldown
+    from config import SETS, CASES
     cd = await get_effective_cooldown(message.from_user.id)
     h = cd // 3600
     m = (cd % 3600) // 60
     cd_text = f"{h}ч {m}м"
-
     text = (
         f"🎒 <b>Инвентарь</b>\n\n"
         f"🪙 Токены: <b>{tokens}</b>\n"
@@ -129,7 +118,6 @@ async def text_inventory(message: Message):
         f"🎴 Карточек за /collect: <b>{1 + package}</b>\n\n"
         f"🎁 <b>Наборы:</b>\n"
     )
-
     builder = InlineKeyboardMarkup(inline_keyboard=[])
     has_sets = False
     for key, cfg in SETS.items():
@@ -142,7 +130,18 @@ async def text_inventory(message: Message):
             ])
     if not has_sets:
         text += "— пусто —\n"
-
+    text += "\n📦 <b>Кейсы:</b>\n"
+    has_cases = False
+    for key, cfg in CASES.items():
+        owned = await get_case_count(message.from_user.id, key)
+        if owned > 0:
+            has_cases = True
+            text += f"{cfg['name']}: <b>{owned}</b>\n"
+            builder.inline_keyboard.append([
+                InlineKeyboardButton(text=f"Открыть {cfg['name']} ({owned})", callback_data=f"market:opencase:{key}")
+            ])
+    if not has_cases:
+        text += "— пусто —\n"
     await message.answer(text, reply_markup=builder, parse_mode="HTML")
 
 

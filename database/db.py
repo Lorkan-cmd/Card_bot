@@ -66,6 +66,7 @@ async def init_db():
     await migrate_events()
     await migrate_tournaments()
     await migrate_lotteries()
+    await migrate_case_columns()
 
 
 # === Миграции ===
@@ -769,7 +770,50 @@ async def add_set_many(user_id: int, key: str, n: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(f"UPDATE users SET set_{key} = set_{key} + ? WHERE user_id = ?", (n, user_id))
         await db.commit()
+async def migrate_case_columns():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        for key in ("wood", "iron", "bronze", "silver", "gold", "crystal"):
+            try:
+                await db.execute(f"ALTER TABLE users ADD COLUMN case_{key} INTEGER DEFAULT 0")
+            except aiosqlite.OperationalError:
+                pass
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN streak_total INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
+        await db.commit()
 
+
+async def get_case_count(user_id: int, key: str) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(f"SELECT case_{key} FROM users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 0
+
+
+async def add_case(user_id: int, key: str):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute(f"UPDATE users SET case_{key} = case_{key} + 1 WHERE user_id = ?", (user_id,))
+        await db.commit()
+
+
+async def spend_case(user_id: int, key: str) -> bool:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(f"SELECT case_{key} FROM users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        if not row or row[0] <= 0:
+            return False
+        await db.execute(f"UPDATE users SET case_{key} = case_{key} - 1 WHERE user_id = ?", (user_id,))
+        await db.commit()
+        return True
+
+
+async def increment_sets_opened(user_id: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute(
+            "UPDATE users SET sets_opened = COALESCE(sets_opened,0) + 1 WHERE user_id = ?", (user_id,)
+        )
+        await db.commit()
 
 # === Торговля ===
 

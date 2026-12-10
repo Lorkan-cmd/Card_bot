@@ -25,7 +25,6 @@ async def show_promo_hub(target, uid: int):
     builder.button(text="🎟️ Активировать промокод", callback_data="promo:activate")
     builder.button(text="⬅️ В меню", callback_data="market:menu")
     builder.adjust(1)
-
     if isinstance(target, Message):
         await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     else:
@@ -50,15 +49,12 @@ async def process_activate(message: Message, state: FSMContext):
     code = message.text.strip().upper()
     result = await activate_promo_code(message.from_user.id, code)
     await state.clear()
-
     if result['success']:
         reward_type = result['reward_type']
         reward_value = result['reward_value']
         reward_name = PROMO_REWARD_TYPES.get(reward_type, reward_type)
-
         text = f"✅ <b>Промокод активирован!</b>\n\n"
         text += f"🎁 Награда: <b>{reward_name}</b>\n"
-
         if reward_type == 'tokens':
             text += f"   Количество: {reward_value} 🪙\n"
         elif reward_type in ('propusk', 'package'):
@@ -67,12 +63,13 @@ async def process_activate(message: Message, state: FSMContext):
             text += f"   ×1\n"
         elif reward_type.startswith('set_'):
             text += f"   Количество: {reward_value} шт\n"
+        elif reward_type.startswith('case_'):
+            text += f"   Количество: {reward_value} шт (добавлено в инвентарь)\n"
         elif reward_type.startswith('premium_'):
             days = reward_value if reward_value > 0 else "навсегда"
             text += f"   Срок: {days} дней\n"
         elif reward_type == 'random_card':
             text += f"   Случайная карточка добавлена в коллекцию!\n"
-
         await message.answer(text, parse_mode="HTML")
     else:
         reason = result['reason']
@@ -84,4 +81,3 @@ async def process_activate(message: Message, state: FSMContext):
             await message.answer("❌ Ты уже использовал этот промокод.")
         elif reason == 'limit':
             await message.answer("❌ Лимит использований промокода исчерпан.")
-

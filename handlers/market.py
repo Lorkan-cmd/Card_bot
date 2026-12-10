@@ -1,13 +1,18 @@
 import html
 import random
+
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InputMediaPhoto
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
 from database.db import (
     get_market_state, spend_tokens, add_item, add_item_many, get_item_count, get_effective_cooldown,
     get_set_count, add_set, add_set_many, spend_set, draw_set, add_card_to_user, add_tokens,
-    complete_daily_task
+    complete_daily_task, multiply_tokens_by_premium,
+    get_case_count, add_case, spend_case, increment_sets_opened,
+    check_achievements, ACHIEVEMENTS,
+    get_active_sale, apply_sale_discount
 )
 from config import (
     ITEM_PRICES, ITEM_LIMITS, ITEM_NAMES, SETS, CASES,
@@ -62,19 +67,15 @@ async def cb_market_shop(callback: CallbackQuery):
 
 
 async def show_shop(callback: CallbackQuery, uid: int):
-    from database.db import get_active_sale, apply_sale_discount
     sale = await get_active_sale()
-
     state = await get_market_state(uid)
     tokens = state[0] if state else 0
-
     text = f"🛒 <b>Магазин</b>\n🪙 Баланс: <b>{tokens}</b>\n"
     if sale:
         text += f"\n⚡ <b>РАСПРОДАЖА: {sale['name']} (-{sale['discount']}%)</b>\n"
         text += f"⏰ До: {sale['ends_at'][:16]}\n\n"
     else:
         text += "\n"
-
     builder = InlineKeyboardBuilder()
     for item in ('propusk', 'timer', 'golden_timer', 'package'):
         owned = await get_item_count(uid, item)
@@ -83,8 +84,6 @@ async def show_shop(callback: CallbackQuery, uid: int):
         original_price = ITEM_PRICES[item]
         price = apply_sale_discount(original_price, sale)
         price_text = f"<b>{price}</b> 🪙" if sale else f"{original_price} 🪙"
-        if sale:
-            price_text += f" ~~{original_price}~~"
         text += f"{ITEM_NAMES[item]} — {price_text}\n   Куплено: {limit_txt}\n"
         builder.button(text=f"Купить {ITEM_NAMES[item]} ({price})", callback_data=f"market:buy:{item}")
     builder.button(text="💎 Премиум за Stars", callback_data="premium:shop")
@@ -103,7 +102,6 @@ async def cb_lottery_shop(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("market:buy:"))
 async def cb_market_buy(callback: CallbackQuery):
-    from database.db import get_active_sale, apply_sale_discount
     uid = callback.from_user.id
     item = callback.data.split(":")[2]
     original_price = ITEM_PRICES[item]
@@ -119,7 +117,6 @@ async def cb_market_buy(callback: CallbackQuery):
         return
     await add_item(uid, item)
     await complete_daily_task(uid, 'buy_shop_today')
-    # Очки турнира
     from handlers.tournament import award_tournament_points
     await award_tournament_points(uid, 'buy_shop')
     await callback.answer(f"✅ Куплено: {ITEM_NAMES[item]}")
@@ -175,6 +172,7 @@ async def cb_market_openset(callback: CallbackQuery):
         await add_set(uid, key)
         await callback.answer("❌ В базе нет карточек подходящей редкости", show_alert=True)
         return
+    await increment_sets_opened(uid)
     total_tokens = 0
     lines = []
     media = []
@@ -182,7 +180,6 @@ async def cb_market_openset(callback: CallbackQuery):
         cid, artist, artwork, image_url, rarity, _ = card
         await add_card_to_user(uid, cid)
         price = CARD_PRICES.get(rarity, 0)
-        from database.db import multiply_tokens_by_premium
         price = await multiply_tokens_by_premium(uid, price)
         total_tokens += price
         rd = f"{RARITY_EMOJI.get(rarity, '⚪')} {RARITY_NAMES.get(rarity, rarity)}"
@@ -196,7 +193,11 @@ async def cb_market_openset(callback: CallbackQuery):
         ))
     await add_tokens(uid, total_tokens)
     await complete_daily_task(uid, 'open_set_today')
-    # Очки турнира
+    summary = (
+        f"🎁 <b>{cfg['name']}</b> — получено {len(cards)} карточек\n\n"
+        + "\n".join(lines)
+        + f"\n\n🪙 Всего токенов: <b>+{total_tokens}</b>"
+    )
     if len(media) == 1:
         await callback.message.answer_photo(
             photo=media[0].media,
@@ -205,24 +206,15 @@ async def cb_market_openset(callback: CallbackQuery):
         )
     elif len(media) <= 10:
         await callback.message.answer_media_group(media=media)
-        await callback.message.answer(
-            f"🎁 <b>{cfg['name']}</b> — получено {len(cards)} карточек\n\n"
-            + "\n".join(lines)
-            + f"\n\n🪙 Всего токенов: <b>+{total_tokens}</b>",
-            parse_mode="HTML"
-        )
+        await callback.message.answer(summary, parse_mode="HTML")
     else:
-        # Разбиваем на альбомы по 10 фото
         for i in range(0, len(media), 10):
-            batch = media[i:i + 10]
-            await callback.message.answer_media_group(media=batch)
-        await callback.message.answer(
-            f"🎁 <b>{cfg['name']}</b> — получено {len(cards)} карточек\n\n"
-            + "\n".join(lines)
-            + f"\n\n🪙 Всего токенов: <b>+{total_tokens}</b>",
-            parse_mode="HTML"
-        )
-
+            await callback.message.answer_media_group(media=media[i:i + 10])
+        await callback.message.answer(summary, parse_mode="HTML")
+    unlocked = await check_achievements(uid)
+    if unlocked:
+        names = ", ".join(ACHIEVEMENTS[k]['name'] for k in unlocked)
+        await callback.message.answer(f"🏆 <b>Новое достижение:</b> {names}", parse_mode="HTML")
     await callback.answer()
 
 
@@ -238,21 +230,31 @@ async def show_cases(callback: CallbackQuery, uid: int):
     text = f"📦 <b>Кейсы</b>\n🪙 Баланс: <b>{tokens}</b>\n\n"
     builder = InlineKeyboardBuilder()
     for key, cfg in CASES.items():
-        text += f"{cfg['name']} — <b>{cfg['price']}</b> 🪙\n"
-        builder.button(text=f"Открыть {cfg['name']} ({cfg['price']})", callback_data=f"market:opencase:{key}")
+        owned = await get_case_count(uid, key)
+        text += f"{cfg['name']} — <b>{cfg['price']}</b> 🪙\n   В наличии: {owned}\n"
+        builder.button(text=f"Купить {cfg['name']} ({cfg['price']})", callback_data=f"market:buycase:{key}")
+        if owned > 0:
+            builder.button(text=f"Открыть {cfg['name']} ({owned})", callback_data=f"market:opencase:{key}")
     builder.button(text="⬅️ Назад", callback_data="market:menu")
     builder.adjust(1)
     await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 
-@router.callback_query(F.data.startswith("market:opencase:"))
-async def cb_market_opencase(callback: CallbackQuery):
+@router.callback_query(F.data.startswith("market:buycase:"))
+async def cb_market_buycase(callback: CallbackQuery):
     uid = callback.from_user.id
     key = callback.data.split(":")[2]
     cfg = CASES[key]
     if not await spend_tokens(uid, cfg['price']):
         await callback.answer("❌ Не хватает токенов", show_alert=True)
         return
+    await add_case(uid, key)
+    await callback.answer(f"✅ Куплено: {cfg['name']}")
+    await show_cases(callback, uid)
+
+
+async def roll_case(uid: int, key: str):
+    cfg = CASES[key]
     lines = []
     refund_total = 0
     for drop in cfg['drops']:
@@ -288,6 +290,18 @@ async def cb_market_opencase(callback: CallbackQuery):
                     lines.append(f"{ITEM_NAMES[item]} ×1")
     if not lines:
         lines.append("— пусто —")
+    return lines, refund_total
+
+
+@router.callback_query(F.data.startswith("market:opencase:"))
+async def cb_market_opencase(callback: CallbackQuery):
+    uid = callback.from_user.id
+    key = callback.data.split(":")[2]
+    cfg = CASES[key]
+    if not await spend_case(uid, key):
+        await callback.answer("❌ У тебя нет этого кейса", show_alert=True)
+        return
+    lines, refund_total = await roll_case(uid, key)
     text = f"📦 <b>{cfg['name']}</b> открыт!\n\n" + "\n".join(lines)
     if refund_total:
         text += f"\n\n💰 Возврат за дубликаты: <b>+{refund_total}</b> 🪙"
@@ -322,6 +336,16 @@ async def cb_market_inv(callback: CallbackQuery):
             text += f"{cfg['name']}: <b>{owned}</b>\n"
             builder.button(text=f"Открыть {cfg['name']} ({owned})", callback_data=f"market:openset:{key}")
     if not has_sets:
+        text += "— пусто —\n"
+    text += "\n📦 <b>Кейсы:</b>\n"
+    has_cases = False
+    for key, cfg in CASES.items():
+        owned = await get_case_count(uid, key)
+        if owned > 0:
+            has_cases = True
+            text += f"{cfg['name']}: <b>{owned}</b>\n"
+            builder.button(text=f"Открыть {cfg['name']} ({owned})", callback_data=f"market:opencase:{key}")
+    if not has_cases:
         text += "— пусто —\n"
     builder.button(text="⬅️ Назад", callback_data="market:menu")
     builder.adjust(1)

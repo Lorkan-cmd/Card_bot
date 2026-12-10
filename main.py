@@ -7,8 +7,12 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeDefault, BotCommandScopeChat
 from config import BOT_TOKEN, ADMIN_IDS
 from database.db import init_db, get_expired_auctions, finalize_auction, reset_expired_premiums
-from handlers import start, collect, admin, collection, stats, market, trade, auction, daily, leaderboard, achievements, \
-    referral, trade_exchange, daily_tasks, gifts, profile, expedition, premium, premium_shop, promo, events, tournament, lottery
+from handlers import (
+    start, collect, admin, collection, stats, market, trade, auction, daily,
+    leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
+    profile, expedition, premium, premium_shop, promo, events, tournament,
+    lottery, support
+)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -29,6 +33,7 @@ USER_COMMANDS = [
     BotCommand(command="expedition", description="Экспедиция"),
     BotCommand(command="premium", description="Премиум"),
     BotCommand(command="promo", description="Промокод"),
+    BotCommand(command="support", description="Поддержка"),
     BotCommand(command="cancel", description="Отменить действие"),
 ]
 ADMIN_COMMANDS = USER_COMMANDS + [
@@ -58,6 +63,22 @@ async def premium_checker():
         await asyncio.sleep(3600)
 
 
+async def events_checker(bot: Bot):
+    while True:
+        try:
+            from database.db import get_finished_tournaments_to_finalize, finalize_tournament
+            finished_t = await get_finished_tournaments_to_finalize()
+            for tid in finished_t:
+                await finalize_tournament(tid, bot=bot)
+            from database.db import get_finished_lotteries_to_finalize, finalize_lottery
+            finished_l = await get_finished_lotteries_to_finalize()
+            for lid in finished_l:
+                await finalize_lottery(lid, bot=bot)
+        except Exception as e:
+            print(f"[events_checker] error: {e}")
+        await asyncio.sleep(60)
+
+
 async def set_commands_with_retry(bot: Bot, max_retries: int = 5):
     for attempt in range(max_retries):
         try:
@@ -76,7 +97,6 @@ async def set_commands_with_retry(bot: Bot, max_retries: int = 5):
 
 async def main():
     logger.info("=== Запуск бота ===")
-
     await init_db()
     logger.info("База данных инициализирована")
 
@@ -86,6 +106,7 @@ async def main():
     await set_commands_with_retry(bot)
 
     dp.include_router(start.router)
+    dp.include_router(support.router)
     dp.include_router(collect.router)
     dp.include_router(admin.router)
     dp.include_router(collection.router)
@@ -112,25 +133,6 @@ async def main():
 
     asyncio.create_task(auction_checker(bot))
     asyncio.create_task(premium_checker())
-
-    async def events_checker(bot: Bot):
-        while True:
-            try:
-                # Турниры
-                from database.db import get_finished_tournaments_to_finalize, finalize_tournament
-                finished_t = await get_finished_tournaments_to_finalize()
-                for tid in finished_t:
-                    await finalize_tournament(tid, bot=bot)
-
-                # Лотереи
-                from database.db import get_finished_lotteries_to_finalize, finalize_lottery
-                finished_l = await get_finished_lotteries_to_finalize()
-                for lid in finished_l:
-                    await finalize_lottery(lid, bot=bot)
-            except Exception as e:
-                print(f"[events_checker] error: {e}")
-            await asyncio.sleep(60)
-
     asyncio.create_task(events_checker(bot))
 
     logger.info("=== Бот запущен и готов к работе ===")
@@ -142,5 +144,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
         print("Бот остановлен")
-
-#Тест
