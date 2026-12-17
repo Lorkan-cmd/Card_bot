@@ -6,6 +6,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database.db import (
     get_user_sellable_cards, get_user_sellable_total, sell_to_pawnshop,
+    sell_to_pawnshop_many, get_user_card_count, get_card_by_id,
     count_user_listings, create_listing, get_listings, get_listings_total,
     get_user_listings, buy_listing, cancel_listing, complete_daily_task
 )
@@ -17,6 +18,10 @@ LIMIT = 5
 
 class ListPrice(StatesGroup):
     price = State()
+
+
+class PawnCount(StatesGroup):
+    count = State()
 
 
 def rd(rarity):
@@ -45,8 +50,8 @@ async def show_pawn(callback: CallbackQuery, uid: int, page: int):
         text += "— нечего продавать —\n"
     for cid, artist, artwork, rarity, count in cards:
         price = CARD_PRICES.get(rarity, 0) // 2
-        text += f"{rd(rarity)} <b>{html.escape(artwork)}</b> ×{count} → +{price} 🪙\n"
-        builder.button(text=f"Продать {artwork[:18]} (+{price})", callback_data=f"trade:pawn_sell:{cid}")
+        text += f"{rd(rarity)} <b>{html.escape(artwork)}</b> ×{count} → +{price} 🪙 за штуку\n"
+        builder.button(text=f"Продать {artwork[:18]} (×{count})", callback_data=f"trade:pawn_sell:{cid}")
     if pages > 1:
         if page > 0:
             builder.button(text="⬅️", callback_data=f"trade:pawn_page:{page - 1}")
@@ -58,19 +63,85 @@ async def show_pawn(callback: CallbackQuery, uid: int, page: int):
 
 
 @router.callback_query(F.data.startswith("trade:pawn_sell:"))
-async def cb_pawn_sell(callback: CallbackQuery):
+async def cb_pawn_sell(callback: CallbackQuery, state: FSMContext):
     uid = callback.from_user.id
     cid = int(callback.data.split(":")[2])
-    price = await sell_to_pawnshop(uid, cid)
-    if price is None:
+    owned = await get_user_card_count(uid, cid)
+    if owned <= 0:
         await callback.answer("❌ Карточка не найдена", show_alert=True)
         return
+    card = await get_card_by_id(cid)
+    price_one = CARD_PRICES.get(card[4], 0) // 2 if card else 0
+    await state.update_data(card_id=cid, owned=owned, price_one=price_one)
+    await state.set_state(PawnCount.count)
+    builder = InlineKeyboardBuilder()
+    builder.button(text=f"💰 Продать все ({owned})", callback_data="trade:pawn_all")
+    builder.button(text="❌ Отмена", callback_data="trade:pawn_cancel")
+    builder.adjust(1)
+    await callback.message.answer(
+        f"🏦 <b>Продажа карточки</b>\n\n"
+        f"У тебя есть: <b>{owned}</b> шт\n"
+        f"Цена за штуку: <b>{price_one}</b> 🪙\n\n"
+        f"Введи количество для продажи (число):",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(PawnCount.count, F.text.isdigit())
+async def process_pawn_count(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    want = int(message.text.strip())
+    data = await state.get_data()
+    await state.clear()
+    owned = data['owned']
+    if want <= 0:
+        await message.answer("❌ Количество должно быть больше 0.")
+        return
+    if want > owned:
+        await message.answer(f"❌ У тебя только {owned} шт этой карточки. Введи меньше:")
+        return
+    price = await sell_to_pawnshop_many(uid, data['card_id'], want)
+    if price is None:
+        await message.answer("❌ Не удалось продать, попробуй ещё раз.")
+        return
     await complete_daily_task(uid, 'pawn_sell_today')
-    # Очки турнира
     from handlers.tournament import award_tournament_points
     await award_tournament_points(uid, 'pawn_sell')
-    await callback.answer(f"✅ Продано за {price} 🪙")
-    await show_pawn(callback, uid, 0)
+    await message.answer(f"✅ Продано {want} шт за <b>{price}</b> 🪙", parse_mode="HTML")
+
+
+@router.message(PawnCount.count)
+async def process_pawn_count_invalid(message: Message):
+    await message.answer("❌ Введи число.")
+
+
+@router.callback_query(F.data == "trade:pawn_all")
+async def cb_pawn_all(callback: CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    data = await state.get_data()
+    await state.clear()
+    if not data or 'card_id' not in data:
+        await callback.answer("❌ Действие истекло, начни заново", show_alert=True)
+        return
+    owned = data['owned']
+    price = await sell_to_pawnshop_many(uid, data['card_id'], owned)
+    if price is None:
+        await callback.answer("❌ Не удалось продать", show_alert=True)
+        return
+    await complete_daily_task(uid, 'pawn_sell_today')
+    from handlers.tournament import award_tournament_points
+    await award_tournament_points(uid, 'pawn_sell')
+    await callback.message.answer(f"✅ Продано {owned} шт за <b>{price}</b> 🪙", parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "trade:pawn_cancel")
+async def cb_pawn_cancel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.answer("❌ Продажа отменена.")
+    await callback.answer()
 
 
 @router.callback_query(F.data == "trade:show")

@@ -25,7 +25,7 @@ USER_COMMANDS = [
     BotCommand(command="stats", description="Моя статистика"),
     BotCommand(command="market", description="Рынок"),
     BotCommand(command="daily", description="Ежедневный бонус"),
-    BotCommand(command="top", description="Рейтинг игроков"),
+    BotCommand(command="top", description="Топ игроков"),
     BotCommand(command="achievements", description="Достижения"),
     BotCommand(command="referral", description="Пригласить друга"),
     BotCommand(command="tasks", description="Ежедневные задания"),

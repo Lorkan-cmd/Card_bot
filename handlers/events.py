@@ -11,9 +11,16 @@ from database.db import (
     get_active_sale, get_all_sales, create_sale, delete_sale, apply_sale_discount,
     get_card_by_id, get_cards_list, get_total_cards_count
 )
-from config import ITEM_NAMES, ITEM_PRICES, SETS, CASES, RARITY_EMOJI, RARITY_NAMES
+from config import ITEM_NAMES, ITEM_PRICES, SETS, CASES, RARITY_EMOJI, RARITY_NAMES, ADMIN_IDS
 
 router = Router()
+
+SALE_TYPE_NAMES = {
+    'shop': '🛒 Магазин',
+    'sets': '🎁 Наборы',
+    'cases': '📦 Кейсы',
+    'all': '🌐 Всё сразу',
+}
 
 
 class SeasonalEventState(StatesGroup):
@@ -30,7 +37,6 @@ class SaleState(StatesGroup):
 
 
 # === Главное меню ивентов ===
-
 @router.callback_query(F.data == "admin:events")
 async def cb_admin_events(callback: CallbackQuery):
     builder = InlineKeyboardBuilder()
@@ -48,13 +54,11 @@ async def cb_admin_events(callback: CallbackQuery):
 
 
 # === Сезонные ивенты ===
-
 @router.callback_query(F.data == "admin:events_seasonal")
 async def cb_admin_events_seasonal(callback: CallbackQuery):
     events = await get_all_seasonal_events()
     text = "🎄 <b>Сезонные карточки</b>\n\n"
     builder = InlineKeyboardBuilder()
-
     if not events:
         text += "— ивентов нет —\n"
     else:
@@ -72,11 +76,9 @@ async def cb_admin_events_seasonal(callback: CallbackQuery):
                 text=f"🗑️ Удалить {name[:20]}",
                 callback_data=f"admin:seasonal_delete:{eid}"
             )
-
     builder.button(text="➕ Создать ивент", callback_data="admin:seasonal_create")
     builder.button(text="⬅️ Назад", callback_data="admin:events")
     builder.adjust(1)
-
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     except Exception:
@@ -131,17 +133,13 @@ async def process_seasonal_duration(message: Message, state: FSMContext):
     if hours < 1:
         await message.answer("❌ Минимум 1 час:")
         return
-
     data = await state.get_data()
     await state.clear()
-
     starts_at = datetime.now().isoformat()
     ends_at = (datetime.now() + timedelta(hours=hours)).isoformat()
-
     event_id = await create_seasonal_event(
         data['name'], data['card_id'], data['chance'], starts_at, ends_at
     )
-
     await message.answer(
         f"✅ <b>Сезонный ивент создан!</b>\n\n"
         f"🎄 Название: {data['name']}\n"
@@ -170,28 +168,25 @@ async def cb_seasonal_delete(callback: CallbackQuery):
 
 
 # === Распродажи ===
-
 @router.callback_query(F.data == "admin:events_sale")
 async def cb_admin_events_sale(callback: CallbackQuery):
     sales = await get_all_sales()
     text = "⚡ <b>Распродажи</b>\n\n"
     builder = InlineKeyboardBuilder()
-
     if not sales:
         text += "— распродаж нет —\n"
     else:
-        for sid, name, discount, starts, ends, active in sales:
+        for sid, name, discount, starts, ends, active, sale_type in sales:
             status = "🟢" if active else "⚫"
-            text += f"{status} <b>{name}</b> — скидка {discount}%\n"
+            type_name = SALE_TYPE_NAMES.get(sale_type, sale_type)
+            text += f"{status} <b>{name}</b> — {discount}% на {type_name}\n"
             text += f"   {starts[:10]} → {ends[:10]}\n\n"
             if active:
                 builder.button(text=f"⏹️ Остановить {name[:20]}", callback_data=f"admin:sale_stop:{sid}")
             builder.button(text=f"🗑️ Удалить {name[:20]}", callback_data=f"admin:sale_delete:{sid}")
-
     builder.button(text="➕ Создать распродажу", callback_data="admin:sale_create")
     builder.button(text="⬅️ Назад", callback_data="admin:events")
     builder.adjust(1)
-
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     except Exception:
@@ -209,8 +204,30 @@ async def cb_sale_create(callback: CallbackQuery, state: FSMContext):
 @router.message(SaleState.name, F.text)
 async def process_sale_name(message: Message, state: FSMContext):
     await state.update_data(name=message.text.strip())
+    builder = InlineKeyboardBuilder()
+    for key, name in SALE_TYPE_NAMES.items():
+        builder.button(text=name, callback_data=f"sale_type:{key}")
+    builder.adjust(2)
+    await message.answer("🎯 На что действует скидка?", reply_markup=builder.as_markup())
+
+
+@router.callback_query(F.data.startswith("sale_type:"))
+async def cb_sale_type(callback: CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("❌ Нет доступа", show_alert=True)
+        return
+    current = await state.get_state()
+    if current != SaleState.name.state:
+        await callback.answer("❌ Действие истекло, создай распродажу заново", show_alert=True)
+        return
+    sale_type = callback.data.split(":")[1]
+    if sale_type not in SALE_TYPE_NAMES:
+        await callback.answer("❌ Неизвестный тип", show_alert=True)
+        return
+    await state.update_data(sale_type=sale_type)
     await state.set_state(SaleState.discount)
-    await message.answer("💰 Введи размер скидки в % (например, 30):")
+    await callback.message.answer("💰 Введи размер скидки в % (например, 30):")
+    await callback.answer()
 
 
 @router.message(SaleState.discount, F.text.isdigit())
@@ -224,29 +241,37 @@ async def process_sale_discount(message: Message, state: FSMContext):
     await message.answer("⏰ Введи длительность в часах:")
 
 
+@router.message(SaleState.discount)
+async def process_sale_discount_invalid(message: Message):
+    await message.answer("❌ Введи число от 1 до 90.")
+
+
 @router.message(SaleState.duration_hours, F.text.isdigit())
 async def process_sale_duration(message: Message, state: FSMContext):
     hours = int(message.text.strip())
     if hours < 1:
         await message.answer("❌ Минимум 1 час:")
         return
-
     data = await state.get_data()
     await state.clear()
-
     starts_at = datetime.now().isoformat()
     ends_at = (datetime.now() + timedelta(hours=hours)).isoformat()
-
-    sale_id = await create_sale(data['name'], data['discount'], starts_at, ends_at)
-
+    sale_type = data.get('sale_type', 'shop')
+    sale_id = await create_sale(data['name'], data['discount'], starts_at, ends_at, sale_type)
     await message.answer(
         f"✅ <b>Распродажа создана!</b>\n\n"
         f"⚡ Название: {data['name']}\n"
+        f"🎯 Действует на: {SALE_TYPE_NAMES.get(sale_type, sale_type)}\n"
         f"💰 Скидка: {data['discount']}%\n"
         f"⏰ Длительность: {hours} ч\n"
         f"📅 Завершится: {ends_at[:16]}",
         parse_mode="HTML"
     )
+
+
+@router.message(SaleState.duration_hours)
+async def process_sale_duration_invalid(message: Message):
+    await message.answer("❌ Введи количество часов.")
 
 
 @router.callback_query(F.data.startswith("admin:sale_stop:"))

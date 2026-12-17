@@ -67,7 +67,7 @@ async def cb_market_shop(callback: CallbackQuery):
 
 
 async def show_shop(callback: CallbackQuery, uid: int):
-    sale = await get_active_sale()
+    sale = await get_active_sale('shop')
     state = await get_market_state(uid)
     tokens = state[0] if state else 0
     text = f"🛒 <b>Магазин</b>\n🪙 Баланс: <b>{tokens}</b>\n"
@@ -84,6 +84,8 @@ async def show_shop(callback: CallbackQuery, uid: int):
         original_price = ITEM_PRICES[item]
         price = apply_sale_discount(original_price, sale)
         price_text = f"<b>{price}</b> 🪙" if sale else f"{original_price} 🪙"
+        if sale:
+            price_text += f" ~~{original_price}~~"
         text += f"{ITEM_NAMES[item]} — {price_text}\n   Куплено: {limit_txt}\n"
         builder.button(text=f"Купить {ITEM_NAMES[item]} ({price})", callback_data=f"market:buy:{item}")
     builder.button(text="💎 Премиум за Stars", callback_data="premium:shop")
@@ -105,7 +107,7 @@ async def cb_market_buy(callback: CallbackQuery):
     uid = callback.from_user.id
     item = callback.data.split(":")[2]
     original_price = ITEM_PRICES[item]
-    sale = await get_active_sale()
+    sale = await get_active_sale('shop')
     price = apply_sale_discount(original_price, sale)
     limit = ITEM_LIMITS[item]
     owned = await get_item_count(uid, item)
@@ -130,17 +132,24 @@ async def cb_market_sets(callback: CallbackQuery):
 
 
 async def show_sets(callback: CallbackQuery, uid: int):
+    sale = await get_active_sale('sets')
     state = await get_market_state(uid)
     tokens = state[0] if state else 0
-    text = f"🎁 <b>Наборы</b>\n🪙 Баланс: <b>{tokens}</b>\n\n"
+    text = f"🎁 <b>Наборы</b>\n🪙 Баланс: <b>{tokens}</b>\n"
+    if sale:
+        text += f"\n⚡ <b>РАСПРОДАЖА: {sale['name']} (-{sale['discount']}%)</b>\n⏰ До: {sale['ends_at'][:16]}\n\n"
+    else:
+        text += "\n"
     builder = InlineKeyboardBuilder()
     for key, cfg in SETS.items():
         owned = await get_set_count(uid, key)
+        price = apply_sale_discount(cfg['price'], sale)
+        price_text = f"<b>{price}</b> 🪙 ~~{cfg['price']}~~" if sale else f"<b>{cfg['price']}</b> 🪙"
         text += (
-            f"{cfg['name']} — <b>{cfg['price']}</b> 🪙\n"
+            f"{cfg['name']} — {price_text}\n"
             f"   Карточек: {cfg['min']}–{cfg['max']} | В наличии: {owned}\n"
         )
-        builder.button(text=f"Купить {cfg['name']} ({cfg['price']})", callback_data=f"market:buyset:{key}")
+        builder.button(text=f"Купить {cfg['name']} ({price})", callback_data=f"market:buyset:{key}")
     builder.button(text="⬅️ Назад", callback_data="market:menu")
     builder.adjust(1)
     await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
@@ -151,7 +160,9 @@ async def cb_market_buyset(callback: CallbackQuery):
     uid = callback.from_user.id
     key = callback.data.split(":")[2]
     cfg = SETS[key]
-    if not await spend_tokens(uid, cfg['price']):
+    sale = await get_active_sale('sets')
+    price = apply_sale_discount(cfg['price'], sale)
+    if not await spend_tokens(uid, price):
         await callback.answer("❌ Не хватает токенов", show_alert=True)
         return
     await add_set(uid, key)
@@ -225,14 +236,21 @@ async def cb_market_cases(callback: CallbackQuery):
 
 
 async def show_cases(callback: CallbackQuery, uid: int):
+    sale = await get_active_sale('cases')
     state = await get_market_state(uid)
     tokens = state[0] if state else 0
-    text = f"📦 <b>Кейсы</b>\n🪙 Баланс: <b>{tokens}</b>\n\n"
+    text = f"📦 <b>Кейсы</b>\n🪙 Баланс: <b>{tokens}</b>\n"
+    if sale:
+        text += f"\n⚡ <b>РАСПРОДАЖА: {sale['name']} (-{sale['discount']}%)</b>\n⏰ До: {sale['ends_at'][:16]}\n\n"
+    else:
+        text += "\n"
     builder = InlineKeyboardBuilder()
     for key, cfg in CASES.items():
         owned = await get_case_count(uid, key)
-        text += f"{cfg['name']} — <b>{cfg['price']}</b> 🪙\n   В наличии: {owned}\n"
-        builder.button(text=f"Купить {cfg['name']} ({cfg['price']})", callback_data=f"market:buycase:{key}")
+        price = apply_sale_discount(cfg['price'], sale)
+        price_text = f"<b>{price}</b> 🪙 ~~{cfg['price']}~~" if sale else f"<b>{cfg['price']}</b> 🪙"
+        text += f"{cfg['name']} — {price_text}\n   В наличии: {owned}\n"
+        builder.button(text=f"Купить {cfg['name']} ({price})", callback_data=f"market:buycase:{key}")
         if owned > 0:
             builder.button(text=f"Открыть {cfg['name']} ({owned})", callback_data=f"market:opencase:{key}")
     builder.button(text="⬅️ Назад", callback_data="market:menu")
@@ -245,7 +263,9 @@ async def cb_market_buycase(callback: CallbackQuery):
     uid = callback.from_user.id
     key = callback.data.split(":")[2]
     cfg = CASES[key]
-    if not await spend_tokens(uid, cfg['price']):
+    sale = await get_active_sale('cases')
+    price = apply_sale_discount(cfg['price'], sale)
+    if not await spend_tokens(uid, price):
         await callback.answer("❌ Не хватает токенов", show_alert=True)
         return
     await add_case(uid, key)

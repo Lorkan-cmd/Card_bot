@@ -14,7 +14,7 @@ async def cmd_top(message: Message):
 
 
 async def show_top_hub(target, uid: int):
-    text = "🏆 <b>Рейтинг игроков</b>\n\nВыбери категорию:"
+    text = "🏆 <b>Топ игроков</b>\n\nВыбери категорию:"
     builder = InlineKeyboardBuilder()
     builder.button(text="🪙 По токенам", callback_data="top:tokens")
     builder.button(text="🎴 По карточкам", callback_data="top:cards")
@@ -70,7 +70,6 @@ async def show_top(callback: CallbackQuery, uid: int, kind: str):
 
         def fmt(r):
             return f"<b>{r[3]}</b> дн."
-
     text = f"{title}\n\n"
     for i, r in enumerate(rows, 1):
         user_id, username, fname, val = r
@@ -78,14 +77,11 @@ async def show_top(callback: CallbackQuery, uid: int, kind: str):
         medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"{i}.")
         mark = " 👈" if user_id == uid else ""
         text += f"{medal} {name} — {fmt(r)}{mark}\n"
-
     if not rows:
         text += "— пусто —\n"
-
     tr, cr, sr = await get_user_rank(uid)
     ranks = {'tokens': tr, 'cards': cr, 'streak': sr}
     text += f"\n📍 Твоя позиция: <b>{ranks[kind]}</b>"
-
     builder = InlineKeyboardBuilder()
     builder.button(text="🪙 Токены", callback_data="top:tokens")
     builder.button(text="🎴 Карты", callback_data="top:cards")

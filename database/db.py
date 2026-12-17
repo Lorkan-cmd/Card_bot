@@ -1,6 +1,10 @@
-import aiosqlite
+import json
 import random
-from datetime import datetime
+import string
+from datetime import datetime, timedelta, timezone
+
+import aiosqlite
+
 from config import DATABASE_PATH, RARITY_CHANCES, CARD_PRICES, ALLOWED_AUCTION_RARITIES
 
 # === Премиум константы ===
@@ -49,10 +53,10 @@ async def init_db():
             )
         """)
         await db.commit()
-
     await migrate_users_table()
     await migrate_market_columns()
     await migrate_set_columns()
+    await migrate_case_columns()
     await migrate_trade_table()
     await migrate_auction_tables()
     await migrate_daily_achievements()
@@ -64,23 +68,19 @@ async def init_db():
     await migrate_premium()
     await migrate_promo()
     await migrate_events()
+    await migrate_sales_type()
     await migrate_tournaments()
     await migrate_lotteries()
-    await migrate_case_columns()
 
 
 # === Миграции ===
-
 async def migrate_users_table():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        try:
-            await db.execute("ALTER TABLE users ADD COLUMN tokens INTEGER DEFAULT 0")
-        except aiosqlite.OperationalError:
-            pass
-        try:
-            await db.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0")
-        except aiosqlite.OperationalError:
-            pass
+        for col in ("tokens", "is_banned"):
+            try:
+                await db.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER DEFAULT 0")
+            except aiosqlite.OperationalError:
+                pass
         await db.commit()
 
 
@@ -101,6 +101,20 @@ async def migrate_set_columns():
                 await db.execute(f"ALTER TABLE users ADD COLUMN set_{key} INTEGER DEFAULT 0")
             except aiosqlite.OperationalError:
                 pass
+        await db.commit()
+
+
+async def migrate_case_columns():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        for key in ("wood", "iron", "bronze", "silver", "gold", "crystal"):
+            try:
+                await db.execute(f"ALTER TABLE users ADD COLUMN case_{key} INTEGER DEFAULT 0")
+            except aiosqlite.OperationalError:
+                pass
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN streak_total INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
         await db.commit()
 
 
@@ -267,7 +281,6 @@ async def migrate_premium():
 
 
 # === Пользователи ===
-
 async def add_user(user_id: int, username: str, first_name: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
@@ -293,7 +306,6 @@ async def update_last_collect(user_id: int):
 
 
 # === Карточки ===
-
 async def add_card(artist_name: str, artwork_name: str, image_url: str, rarity: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         cursor = await db.execute(
@@ -316,16 +328,13 @@ async def get_random_card_by_rarity():
         weights = list(RARITY_CHANCES.values())
         chosen_rarity = random.choices(rarities, weights=weights, k=1)[0]
         async with db.execute(
-            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1",
-            (chosen_rarity,)
+            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen_rarity,)
         ) as cursor:
             card = await cursor.fetchone()
-            if not card:
-                async with db.execute(
-                    "SELECT * FROM cards ORDER BY RANDOM() LIMIT 1"
-                ) as cursor:
-                    card = await cursor.fetchone()
-            return card
+        if not card:
+            async with db.execute("SELECT * FROM cards ORDER BY RANDOM() LIMIT 1") as cursor:
+                card = await cursor.fetchone()
+        return card
 
 
 async def get_random_card_by_rarity_with_bonus(premium_level: int = 0):
@@ -337,16 +346,13 @@ async def get_random_card_by_rarity_with_bonus(premium_level: int = 0):
     chosen_rarity = random.choices(rarities, weights=w, k=1)[0]
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1",
-            (chosen_rarity,)
+            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen_rarity,)
         ) as cursor:
             card = await cursor.fetchone()
-            if not card:
-                async with db.execute(
-                    "SELECT * FROM cards ORDER BY RANDOM() LIMIT 1"
-                ) as cursor:
-                    card = await cursor.fetchone()
-            return card
+        if not card:
+            async with db.execute("SELECT * FROM cards ORDER BY RANDOM() LIMIT 1") as cursor:
+                card = await cursor.fetchone()
+        return card
 
 
 async def get_card_by_id(card_id: int):
@@ -358,8 +364,7 @@ async def get_card_by_id(card_id: int):
 async def add_card_to_user(user_id: int, card_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
-            "INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)",
-            (user_id, card_id)
+            "INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)", (user_id, card_id)
         )
         await db.commit()
 
@@ -379,7 +384,6 @@ async def get_total_cards_count():
 
 
 # === Коллекция ===
-
 async def get_user_collection(user_id: int, offset: int = 0, limit: int = 5):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
@@ -412,23 +416,19 @@ async def get_card_full(card_id: int):
 async def get_user_card_count(user_id: int, card_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT COUNT(*) FROM user_cards WHERE user_id = ? AND card_id = ?",
-            (user_id, card_id)
+            "SELECT COUNT(*) FROM user_cards WHERE user_id = ? AND card_id = ?", (user_id, card_id)
         ) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
 
 # === Статистика ===
-
 async def get_user_stats_by_rarity(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
             SELECT c.rarity, COUNT(uc.id)
-            FROM user_cards uc
-            JOIN cards c ON uc.card_id = c.card_id
-            WHERE uc.user_id = ?
-            GROUP BY c.rarity
+            FROM user_cards uc JOIN cards c ON uc.card_id = c.card_id
+            WHERE uc.user_id = ? GROUP BY c.rarity
         """, (user_id,)) as cursor:
             rows = await cursor.fetchall()
             return {rarity: count for rarity, count in rows}
@@ -436,24 +436,19 @@ async def get_user_stats_by_rarity(user_id: int):
 
 async def get_user_total_cards(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT COUNT(*) FROM user_cards WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT COUNT(*) FROM user_cards WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
 
 async def get_cards_by_rarity():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT rarity, COUNT(*) FROM cards GROUP BY rarity"
-        ) as cursor:
+        async with db.execute("SELECT rarity, COUNT(*) FROM cards GROUP BY rarity") as cursor:
             rows = await cursor.fetchall()
             return {rarity: count for rarity, count in rows}
 
 
 # === Админ-статистика ===
-
 async def get_total_users():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("SELECT COUNT(*) FROM users") as cursor:
@@ -463,9 +458,7 @@ async def get_total_users():
 
 async def get_premium_users():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT COUNT(*) FROM users WHERE is_premium = 1"
-        ) as cursor:
+        async with db.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -479,9 +472,7 @@ async def get_total_issued_cards():
 
 async def get_unique_issued_cards():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT COUNT(DISTINCT card_id) FROM user_cards"
-        ) as cursor:
+        async with db.execute("SELECT COUNT(DISTINCT card_id) FROM user_cards") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -510,13 +501,9 @@ async def get_user_profile_stats(user_id: int):
             user = await cursor.fetchone()
         if not user:
             return None
-        async with db.execute(
-            "SELECT COUNT(*) FROM user_cards WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT COUNT(*) FROM user_cards WHERE user_id = ?", (user_id,)) as cursor:
             total_cards = (await cursor.fetchone())[0]
-        async with db.execute(
-            "SELECT COUNT(DISTINCT card_id) FROM user_cards WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT COUNT(DISTINCT card_id) FROM user_cards WHERE user_id = ?", (user_id,)) as cursor:
             unique_cards = (await cursor.fetchone())[0]
         async with db.execute("""
             SELECT c.rarity, COUNT(uc.id)
@@ -525,16 +512,14 @@ async def get_user_profile_stats(user_id: int):
         """, (user_id,)) as cursor:
             rows = await cursor.fetchall()
             rarity_stats = {r: c for r, c in rows}
-        async with db.execute(
-            "SELECT MAX(obtained_at) FROM user_cards WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT MAX(obtained_at) FROM user_cards WHERE user_id = ?", (user_id,)) as cursor:
             last_active = (await cursor.fetchone())[0]
         return {
             "user": user,
             "total_cards": total_cards,
             "unique_cards": unique_cards,
             "rarity_stats": rarity_stats,
-            "last_active": last_active
+            "last_active": last_active,
         }
 
 
@@ -566,13 +551,9 @@ async def update_card(card_id: int, **kwargs):
 
 
 # === Токены и рассылка ===
-
 async def add_tokens(user_id: int, amount: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "UPDATE users SET tokens = tokens + ? WHERE user_id = ?",
-            (amount, user_id)
-        )
+        await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (amount, user_id))
         await db.commit()
 
 
@@ -591,44 +572,32 @@ async def get_user_by_identifier(identifier: str):
 
 async def get_all_users_for_broadcast():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT user_id FROM users WHERE is_banned = 0"
-        ) as cursor:
+        async with db.execute("SELECT user_id FROM users WHERE is_banned = 0") as cursor:
             rows = await cursor.fetchall()
             return [row[0] for row in rows]
 
 
 # === Блокировка ===
-
 async def toggle_user_ban(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT is_banned FROM users WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT is_banned FROM users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
-            if not row:
-                return None
-            current_status = bool(row[0])
-            new_status = not current_status
-            await db.execute(
-                "UPDATE users SET is_banned = ? WHERE user_id = ?",
-                (int(new_status), user_id)
-            )
-            await db.commit()
-            return new_status
+        if not row:
+            return None
+        new_status = not bool(row[0])
+        await db.execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (int(new_status), user_id))
+        await db.commit()
+        return new_status
 
 
 async def get_user_ban_status(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT is_banned FROM users WHERE user_id = ?", (user_id,)
-        ) as cursor:
+        async with db.execute("SELECT is_banned FROM users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
             return bool(row[0]) if row else None
 
 
 # === Рынок: инвентарь ===
-
 async def get_market_state(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
@@ -695,7 +664,6 @@ async def use_propusk(user_id: int) -> bool:
 
 
 # === Наборы ===
-
 async def get_set_count(user_id: int, key: str) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(f"SELECT set_{key} FROM users WHERE user_id = ?", (user_id,)) as cur:
@@ -770,20 +738,9 @@ async def add_set_many(user_id: int, key: str, n: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(f"UPDATE users SET set_{key} = set_{key} + ? WHERE user_id = ?", (n, user_id))
         await db.commit()
-async def migrate_case_columns():
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        for key in ("wood", "iron", "bronze", "silver", "gold", "crystal"):
-            try:
-                await db.execute(f"ALTER TABLE users ADD COLUMN case_{key} INTEGER DEFAULT 0")
-            except aiosqlite.OperationalError:
-                pass
-        try:
-            await db.execute("ALTER TABLE users ADD COLUMN streak_total INTEGER DEFAULT 0")
-        except aiosqlite.OperationalError:
-            pass
-        await db.commit()
 
 
+# === Кейсы (инвентарь) ===
 async def get_case_count(user_id: int, key: str) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(f"SELECT case_{key} FROM users WHERE user_id = ?", (user_id,)) as cur:
@@ -811,12 +768,12 @@ async def spend_case(user_id: int, key: str) -> bool:
 async def increment_sets_opened(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
-            "UPDATE users SET sets_opened = COALESCE(sets_opened,0) + 1 WHERE user_id = ?", (user_id,)
+            "UPDATE users SET sets_opened = COALESCE(sets_opened, 0) + 1 WHERE user_id = ?", (user_id,)
         )
         await db.commit()
 
-# === Торговля ===
 
+# === Торговля ===
 async def get_user_sellable_cards(user_id: int, offset: int = 0, limit: int = 5):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
@@ -854,6 +811,37 @@ async def sell_to_pawnshop(user_id: int, card_id: int):
         price = CARD_PRICES.get(card[0], 0) // 2
         await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (price, user_id))
         await db.commit()
+        await unlock_achievement(user_id, 'pawn_sell')
+        return price
+
+
+async def sell_to_pawnshop_many(user_id: int, card_id: int, count: int):
+    if count <= 0:
+        return None
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT rarity FROM cards WHERE card_id = ?", (card_id,)) as cur:
+            card = await cur.fetchone()
+        if not card:
+            return None
+        async with db.execute(
+            "SELECT COUNT(*) FROM user_cards WHERE user_id = ? AND card_id = ?", (user_id, card_id)
+        ) as cur:
+            owned = (await cur.fetchone())[0]
+        if owned < count:
+            return None
+        async with db.execute(
+            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT ?",
+            (user_id, card_id, count)
+        ) as cur:
+            ids = [r[0] for r in await cur.fetchall()]
+        if not ids:
+            return None
+        placeholders = ",".join("?" * len(ids))
+        await db.execute(f"DELETE FROM user_cards WHERE id IN ({placeholders})", ids)
+        price = (CARD_PRICES.get(card[0], 0) // 2) * count
+        await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (price, user_id))
+        await db.commit()
+        await unlock_achievement(user_id, 'pawn_sell')
         return price
 
 
@@ -939,6 +927,8 @@ async def buy_listing(buyer_id: int, listing_id: int):
         seller_gets = int(price * (1 - commission))
         await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (seller_gets, seller_id))
         await db.commit()
+        await unlock_achievement(buyer_id, 'first_buy')
+        await unlock_achievement(seller_id, 'first_sell')
         return ('ok', seller_id, price)
 
 
@@ -957,7 +947,6 @@ async def cancel_listing(user_id: int, listing_id: int):
 
 
 # === Аукцион ===
-
 async def get_user_auctionable_cards(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         placeholders = ",".join("?" * len(ALLOWED_AUCTION_RARITIES))
@@ -973,8 +962,7 @@ async def get_user_auctionable_cards(user_id: int):
 async def create_auction(seller_id: int, card_id: int, min_bid: int, ends_at: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1",
-            (seller_id, card_id)
+            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1", (seller_id, card_id)
         ) as cur:
             row = await cur.fetchone()
         if not row:
@@ -993,8 +981,7 @@ async def get_auction(auction_id: int):
         async with db.execute("""
             SELECT a.auction_id, a.seller_id, a.card_id, a.min_bid, a.current_bid,
                    a.current_bidder_id, a.ends_at, a.status,
-                   c.artist_name, c.artwork_name, c.rarity, c.image_url,
-                   u.username
+                   c.artist_name, c.artwork_name, c.rarity, c.image_url, u.username
             FROM auctions a
             LEFT JOIN cards c ON a.card_id = c.card_id
             LEFT JOIN users u ON a.seller_id = u.user_id
@@ -1042,9 +1029,7 @@ async def get_my_auctions(user_id: int, offset: int = 0, limit: int = 5):
 
 async def count_my_auctions(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT COUNT(*) FROM auctions WHERE seller_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT COUNT(*) FROM auctions WHERE seller_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
 
@@ -1052,13 +1037,13 @@ async def count_my_auctions(user_id: int):
 async def place_bid(auction_id: int, user_id: int, amount: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT seller_id, current_bid, min_bid, ends_at, status FROM auctions WHERE auction_id = ?",
+            "SELECT seller_id, current_bid, min_bid, current_bidder_id, ends_at, status FROM auctions WHERE auction_id = ?",
             (auction_id,)
         ) as cur:
             a = await cur.fetchone()
-        if not a or a[4] != 'active':
+        if not a or a[5] != 'active':
             return 'missing'
-        seller_id, current_bid, min_bid, ends_at, _ = a
+        seller_id, current_bid, min_bid, prev_bidder, ends_at, _ = a
         if user_id == seller_id:
             return 'own'
         if datetime.fromisoformat(ends_at) <= datetime.now():
@@ -1070,9 +1055,8 @@ async def place_bid(auction_id: int, user_id: int, amount: int):
             bal = await cur.fetchone()
         if not bal or bal[0] < amount:
             return 'money'
-        if current_bid > 0 and a[3] and a[3] != user_id:
-            await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?",
-                             (current_bid, a[3]))
+        if current_bid > 0 and prev_bidder and prev_bidder != user_id:
+            await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (current_bid, prev_bidder))
         await db.execute("UPDATE users SET tokens = tokens - ? WHERE user_id = ?", (amount, user_id))
         await db.execute(
             "UPDATE auctions SET current_bid = ?, current_bidder_id = ? WHERE auction_id = ?",
@@ -1104,12 +1088,11 @@ async def finalize_auction(auction_id: int, bot=None):
             seller_level = await get_premium_level(seller_id)
             commission = get_premium_commission_rate(seller_level)
             seller_gets = int(final_bid * (1 - commission))
-            await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?",
-                             (seller_gets, seller_id))
-            await db.execute("INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)",
-                             (winner_id, card_id))
+            await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (seller_gets, seller_id))
+            await db.execute("INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)", (winner_id, card_id))
             await db.execute("UPDATE auctions SET status = 'sold' WHERE auction_id = ?", (auction_id,))
             await db.commit()
+            await unlock_achievement(winner_id, 'win_auction')
             if bot:
                 try:
                     await bot.send_message(
@@ -1121,24 +1104,21 @@ async def finalize_auction(auction_id: int, bot=None):
                     )
                     await bot.send_message(
                         winner_id,
-                        f"🎉 Ты выиграл аукцион #{auction_id}!\n"
-                        f"Карточка добавлена в твою коллекцию.",
+                        f"🎉 Ты выиграл аукцион #{auction_id}!\nКарточка добавлена в твою коллекцию.",
                         parse_mode="HTML"
                     )
                 except Exception:
                     pass
             return ('sold', seller_id, winner_id, final_bid, card_id)
         else:
-            await db.execute("INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)",
-                             (seller_id, card_id))
+            await db.execute("INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)", (seller_id, card_id))
             await db.execute("UPDATE auctions SET status = 'expired' WHERE auction_id = ?", (auction_id,))
             await db.commit()
             if bot:
                 try:
                     await bot.send_message(
                         seller_id,
-                        f"⏰ Аукцион #{auction_id} истёк без ставок.\n"
-                        f"Карточка возвращена в твою коллекцию."
+                        f"⏰ Аукцион #{auction_id} истёк без ставок.\nКарточка возвращена в твою коллекцию."
                     )
                 except Exception:
                     pass
@@ -1156,7 +1136,6 @@ async def get_expired_auctions():
 
 
 # === Рефералы ===
-
 async def process_referral(referral_id: int, referrer_id: int) -> dict:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         if referral_id == referrer_id:
@@ -1165,10 +1144,10 @@ async def process_referral(referral_id: int, referrer_id: int) -> dict:
             "SELECT referral_bonus_received FROM users WHERE user_id = ?", (referral_id,)
         ) as cur:
             row = await cur.fetchone()
-            if not row:
-                return {'success': False, 'reason': 'no_user'}
-            if row[0]:
-                return {'success': False, 'reason': 'already_used'}
+        if not row:
+            return {'success': False, 'reason': 'no_user'}
+        if row[0]:
+            return {'success': False, 'reason': 'already_used'}
         async with db.execute("SELECT 1 FROM users WHERE user_id = ?", (referrer_id,)) as cur:
             if not await cur.fetchone():
                 return {'success': False, 'reason': 'no_referrer'}
@@ -1178,13 +1157,9 @@ async def process_referral(referral_id: int, referrer_id: int) -> dict:
             "UPDATE users SET tokens = tokens + ?, referral_bonus_received = 1 WHERE user_id = ?",
             (referral_bonus, referral_id)
         )
+        await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (referrer_bonus, referrer_id))
         await db.execute(
-            "UPDATE users SET tokens = tokens + ? WHERE user_id = ?",
-            (referrer_bonus, referrer_id)
-        )
-        await db.execute(
-            "INSERT INTO referrals (referrer_id, referral_id) VALUES (?, ?)",
-            (referrer_id, referral_id)
+            "INSERT INTO referrals (referrer_id, referral_id) VALUES (?, ?)", (referrer_id, referral_id)
         )
         await db.commit()
         return {'success': True, 'referrer_bonus': referrer_bonus, 'referral_bonus': referral_bonus}
@@ -1192,13 +1167,9 @@ async def process_referral(referral_id: int, referrer_id: int) -> dict:
 
 async def get_referral_stats(user_id: int) -> dict:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (user_id,)) as cur:
             count = (await cur.fetchone())[0]
-        async with db.execute(
-            "SELECT COUNT(*) * 700 FROM referrals WHERE referrer_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT COUNT(*) * 700 FROM referrals WHERE referrer_id = ?", (user_id,)) as cur:
             earned = (await cur.fetchone())[0]
         return {'count': count, 'earned': earned}
 
@@ -1207,17 +1178,14 @@ async def get_referral_list(user_id: int, offset: int = 0, limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
             SELECT u.user_id, u.username, u.first_name, r.created_at
-            FROM referrals r
-            JOIN users u ON r.referral_id = u.user_id
+            FROM referrals r JOIN users u ON r.referral_id = u.user_id
             WHERE r.referrer_id = ?
-            ORDER BY r.created_at DESC
-            LIMIT ? OFFSET ?
+            ORDER BY r.created_at DESC LIMIT ? OFFSET ?
         """, (user_id, limit, offset)) as cur:
             return await cur.fetchall()
 
 
 # === Обмены ===
-
 async def create_trade(sender_id: int, receiver_id: int, sender_card_id: int, receiver_card_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
@@ -1272,14 +1240,12 @@ async def accept_trade(trade_id: int, user_id: int):
         if user_id != receiver_id:
             return 'not_receiver'
         async with db.execute(
-            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1",
-            (sender_id, sender_card_id)
+            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1", (sender_id, sender_card_id)
         ) as cur:
             if not await cur.fetchone():
                 return 'sender_card_missing'
         async with db.execute(
-            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1",
-            (receiver_id, receiver_card_id)
+            "SELECT id FROM user_cards WHERE user_id = ? AND card_id = ? LIMIT 1", (receiver_id, receiver_card_id)
         ) as cur:
             if not await cur.fetchone():
                 return 'receiver_card_missing'
@@ -1298,9 +1264,7 @@ async def accept_trade(trade_id: int, user_id: int):
 
 async def decline_trade(trade_id: int, user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT receiver_id, status FROM trades WHERE trade_id = ?", (trade_id,)
-        ) as cur:
+        async with db.execute("SELECT receiver_id, status FROM trades WHERE trade_id = ?", (trade_id,)) as cur:
             row = await cur.fetchone()
         if not row or row[1] != 'pending':
             return 'not_found'
@@ -1313,9 +1277,7 @@ async def decline_trade(trade_id: int, user_id: int):
 
 async def cancel_trade(trade_id: int, user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT sender_id, status FROM trades WHERE trade_id = ?", (trade_id,)
-        ) as cur:
+        async with db.execute("SELECT sender_id, status FROM trades WHERE trade_id = ?", (trade_id,)) as cur:
             row = await cur.fetchone()
         if not row or row[1] != 'pending':
             return 'not_found'
@@ -1330,8 +1292,7 @@ async def get_user_trades_sent(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
             SELECT t.trade_id, t.receiver_id, t.sender_card_id, t.receiver_card_id, t.status,
-                   r.username, r.first_name,
-                   sc.artwork_name, sc.rarity,
+                   r.username, r.first_name, sc.artwork_name, sc.rarity,
                    rc.artwork_name as receiver_card_name, rc.rarity as receiver_card_rarity
             FROM trades t
             LEFT JOIN users r ON t.receiver_id = r.user_id
@@ -1345,28 +1306,25 @@ async def get_user_trades_sent(user_id: int):
 
 async def get_user_by_username(username: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT user_id, username, first_name FROM users WHERE username = ?", (username,)
-        ) as cur:
+        async with db.execute("SELECT user_id, username, first_name FROM users WHERE username = ?", (username,)) as cur:
             return await cur.fetchone()
 
 
 # === Ежедневный бонус ===
-
 DAILY_REWARDS = [100, 150, 200, 250, 300, 400, 500]
 
 
 async def claim_daily(user_id: int):
-    from datetime import timedelta
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT daily_streak, last_daily_at FROM users WHERE user_id = ?", (user_id,)
+            "SELECT daily_streak, last_daily_at, streak_total FROM users WHERE user_id = ?", (user_id,)
         ) as cur:
             row = await cur.fetchone()
         if not row:
             return None
-        streak, last = row
+        streak, last, total = row
         streak = streak or 0
+        total = total or 0
         if last:
             last_dt = datetime.fromisoformat(last)
             diff = datetime.now() - last_dt
@@ -1375,29 +1333,29 @@ async def claim_daily(user_id: int):
                 return ('cooldown', remaining)
             if diff < timedelta(hours=48):
                 streak = streak + 1
+                total = total + 1
             else:
                 streak = 1
+                total = 1
         else:
             streak = 1
+            total = 1
         if streak > 7:
             streak = 1
         reward = DAILY_REWARDS[streak - 1]
         premium_bonus = await get_premium_daily_bonus(user_id)
         total_reward = await multiply_tokens_by_premium(user_id, reward + premium_bonus)
         await db.execute(
-            "UPDATE users SET tokens = tokens + ?, daily_streak = ?, last_daily_at = ? WHERE user_id = ?",
-            (total_reward, streak, datetime.now().isoformat(), user_id)
+            "UPDATE users SET tokens = tokens + ?, daily_streak = ?, streak_total = ?, last_daily_at = ? WHERE user_id = ?",
+            (total_reward, streak, total, datetime.now().isoformat(), user_id)
         )
         await db.commit()
         return ('ok', streak, total_reward)
 
 
 async def get_daily_info(user_id: int):
-    from datetime import timedelta
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT daily_streak, last_daily_at FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT daily_streak, last_daily_at FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row:
             return (0, None)
@@ -1413,7 +1371,6 @@ async def get_daily_info(user_id: int):
 
 
 # === Рейтинг ===
-
 async def get_top_tokens(limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
@@ -1435,7 +1392,8 @@ async def get_top_cards(limit: int = 10):
 async def get_top_streak(limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT user_id, username, first_name, daily_streak FROM users WHERE daily_streak > 0 ORDER BY daily_streak DESC LIMIT ?", (limit,)
+            "SELECT user_id, username, first_name, daily_streak FROM users WHERE daily_streak > 0 ORDER BY daily_streak DESC LIMIT ?",
+            (limit,)
         ) as cur:
             return await cur.fetchall()
 
@@ -1453,14 +1411,14 @@ async def get_user_rank(user_id: int):
         ) as cur:
             cards_rank = (await cur.fetchone())[0]
         async with db.execute(
-            "SELECT COUNT(*) + 1 FROM users WHERE daily_streak > (SELECT daily_streak FROM users WHERE user_id = ?)", (user_id,)
+            "SELECT COUNT(*) + 1 FROM users WHERE daily_streak > (SELECT daily_streak FROM users WHERE user_id = ?)",
+            (user_id,)
         ) as cur:
             streak_rank = (await cur.fetchone())[0]
         return tokens_rank, cards_rank, streak_rank
 
 
 # === Достижения ===
-
 ACHIEVEMENTS = {
     'first_card':  {'name': '🎴 Первая карточка', 'reward': 50},
     'unique_10':   {'name': '📚 10 уникальных', 'reward': 200},
@@ -1505,7 +1463,8 @@ async def unlock_achievement(user_id: int, key: str) -> bool:
 async def get_user_achievements(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ? ORDER BY unlocked_at DESC", (user_id,)
+            "SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ? ORDER BY unlocked_at DESC",
+            (user_id,)
         ) as cur:
             return await cur.fetchall()
 
@@ -1529,21 +1488,27 @@ async def check_achievements(user_id: int):
             SELECT 1 FROM user_cards uc JOIN cards c ON uc.card_id = c.card_id
             WHERE uc.user_id = ? AND c.rarity = 'secret' LIMIT 1
         """, (user_id,)) as cur:
-            if await cur.fetchone():
-                if await unlock_achievement(user_id, 'get_secret'):
-                    unlocked.append('get_secret')
-    total_sets = 0
-    for skey in ('budget', 'standard', 'premium', 'collection', 'unique'):
-        total_sets += await get_set_count(user_id, skey)
+            has_secret = await cur.fetchone() is not None
+        async with db.execute(
+            "SELECT COALESCE(sets_opened, 0), COALESCE(streak_total, 0) FROM users WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        sets_opened, streak_total = row if row else (0, 0)
+    if has_secret:
+        if await unlock_achievement(user_id, 'get_secret'):
+            unlocked.append('get_secret')
     for key, threshold in (('sets_20', 20), ('sets_100', 100), ('sets_500', 500)):
-        if total_sets >= threshold:
+        if sets_opened >= threshold:
+            if await unlock_achievement(user_id, key):
+                unlocked.append(key)
+    for key, threshold in (('streak_7', 7), ('streak_30', 30)):
+        if streak_total >= threshold:
             if await unlock_achievement(user_id, key):
                 unlocked.append(key)
     return unlocked
 
 
 # === Ежедневные задания ===
-
 DAILY_TASKS = {
     'first_card_today': {'name': '🎴 Получить первую карточку сегодня', 'reward': 50},
     'three_cards_today': {'name': '🎴 Получить 3 карточки сегодня', 'reward': 150},
@@ -1558,7 +1523,6 @@ DAILY_ALL_TASKS_REWARD = 500
 
 
 def get_msk_date():
-    from datetime import timezone, timedelta
     msk = timezone(timedelta(hours=3))
     return datetime.now(msk).strftime('%Y-%m-%d')
 
@@ -1566,14 +1530,11 @@ def get_msk_date():
 async def reset_daily_tasks_if_needed(user_id: int):
     today = get_msk_date()
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT last_daily_task_reset FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT last_daily_task_reset FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row or row[0] != today:
             await db.execute(
-                "UPDATE users SET last_daily_task_reset = ?, cards_today = 0 WHERE user_id = ?",
-                (today, user_id)
+                "UPDATE users SET last_daily_task_reset = ?, cards_today = 0 WHERE user_id = ?", (today, user_id)
             )
             await db.commit()
 
@@ -1589,8 +1550,7 @@ async def complete_daily_task(user_id: int, task_key: str) -> bool:
             if await cur.fetchone():
                 return False
         await db.execute(
-            "INSERT INTO daily_tasks (user_id, task_key, task_date) VALUES (?, ?, ?)",
-            (user_id, task_key, today)
+            "INSERT INTO daily_tasks (user_id, task_key, task_date) VALUES (?, ?, ?)", (user_id, task_key, today)
         )
         base_reward = DAILY_TASKS[task_key]['reward']
         reward = await multiply_tokens_by_premium(user_id, base_reward)
@@ -1602,17 +1562,14 @@ async def complete_daily_task(user_id: int, task_key: str) -> bool:
 async def increment_cards_today(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
-            "UPDATE users SET cards_today = COALESCE(cards_today, 0) + 1 WHERE user_id = ?",
-            (user_id,)
+            "UPDATE users SET cards_today = COALESCE(cards_today, 0) + 1 WHERE user_id = ?", (user_id,)
         )
         await db.commit()
 
 
 async def get_cards_today(user_id: int) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT cards_today FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT cards_today FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
             return row[0] if row and row[0] else 0
 
@@ -1622,22 +1579,20 @@ async def get_daily_tasks_status(user_id: int):
     await reset_daily_tasks_if_needed(user_id)
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT task_key FROM daily_tasks WHERE user_id = ? AND task_date = ?",
-            (user_id, today)
+            "SELECT task_key FROM daily_tasks WHERE user_id = ? AND task_date = ?", (user_id, today)
         ) as cur:
             completed = {row[0] for row in await cur.fetchall()}
-    return {key: key in completed for key in DAILY_TASKS}
+        return {key: key in completed for key in DAILY_TASKS}
 
 
 async def check_all_daily_tasks_completed(user_id: int) -> bool:
     today = get_msk_date()
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT COUNT(DISTINCT task_key) FROM daily_tasks WHERE user_id = ? AND task_date = ?",
-            (user_id, today)
+            "SELECT COUNT(DISTINCT task_key) FROM daily_tasks WHERE user_id = ? AND task_date = ?", (user_id, today)
         ) as cur:
             count = (await cur.fetchone())[0]
-    return count >= len(DAILY_TASKS)
+        return count >= len(DAILY_TASKS)
 
 
 async def claim_all_daily_bonus(user_id: int) -> bool:
@@ -1655,26 +1610,19 @@ async def claim_all_daily_bonus(user_id: int) -> bool:
                 (user_id, 'all_tasks_bonus', today)
             )
             reward = await multiply_tokens_by_premium(user_id, DAILY_ALL_TASKS_REWARD)
-            await db.execute(
-                "UPDATE users SET tokens = tokens + ? WHERE user_id = ?",
-                (reward, user_id)
-            )
+            await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (reward, user_id))
             await db.commit()
             return True
     return False
 
 
 # === Подарки ===
-
 async def can_send_gift(user_id: int) -> bool:
-    from datetime import timedelta
     hours = await get_gift_cooldown_hours(user_id)
     if hours == 0:
         return True
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT last_gift_sent_at FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT last_gift_sent_at FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row or not row[0]:
             return True
@@ -1683,14 +1631,11 @@ async def can_send_gift(user_id: int) -> bool:
 
 
 async def get_gift_cooldown(user_id: int) -> int:
-    from datetime import timedelta
     hours = await get_gift_cooldown_hours(user_id)
     if hours == 0:
         return 0
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT last_gift_sent_at FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT last_gift_sent_at FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row or not row[0]:
             return 0
@@ -1700,42 +1645,35 @@ async def get_gift_cooldown(user_id: int) -> int:
 
 
 async def create_gift(sender_id: int, receiver_id: int, items: dict, tokens: int, message: str) -> int:
-    import json
     async with aiosqlite.connect(DATABASE_PATH) as db:
         cur = await db.execute(
             "INSERT INTO gifts (sender_id, receiver_id, items, tokens, message) VALUES (?, ?, ?, ?, ?)",
             (sender_id, receiver_id, json.dumps(items), tokens, message)
         )
         await db.execute(
-            "UPDATE users SET last_gift_sent_at = ? WHERE user_id = ?",
-            (datetime.now().isoformat(), sender_id)
+            "UPDATE users SET last_gift_sent_at = ? WHERE user_id = ?", (datetime.now().isoformat(), sender_id)
         )
         await db.commit()
         return cur.lastrowid
 
 
 async def get_pending_gifts_for_user(user_id: int):
-    import json
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
-            SELECT g.gift_id, g.sender_id, g.items, g.tokens, g.message, g.created_at,
-                   s.username, s.first_name
-            FROM gifts g
-            LEFT JOIN users s ON g.sender_id = s.user_id
+            SELECT g.gift_id, g.sender_id, g.items, g.tokens, g.message, g.created_at, s.username, s.first_name
+            FROM gifts g LEFT JOIN users s ON g.sender_id = s.user_id
             WHERE g.receiver_id = ? AND g.status = 'pending'
             ORDER BY g.created_at DESC
         """, (user_id,)) as cur:
             rows = await cur.fetchall()
-            return [(gid, sid, json.loads(items), tokens, msg, created, uname, fname)
-                    for gid, sid, items, tokens, msg, created, uname, fname in rows]
+        return [(gid, sid, json.loads(items), tokens, msg, created, uname, fname)
+                for gid, sid, items, tokens, msg, created, uname, fname in rows]
 
 
 async def accept_gift(gift_id: int, user_id: int) -> dict:
-    import json
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT sender_id, receiver_id, items, tokens, status FROM gifts WHERE gift_id = ?",
-            (gift_id,)
+            "SELECT sender_id, receiver_id, items, tokens, status FROM gifts WHERE gift_id = ?", (gift_id,)
         ) as cur:
             row = await cur.fetchone()
         if not row or row[4] != 'pending':
@@ -1755,6 +1693,8 @@ async def accept_gift(gift_id: int, user_id: int) -> dict:
                 await db.execute(f"UPDATE users SET {col} = 1 WHERE user_id = ?", (user_id,))
             elif item.startswith('set_'):
                 await db.execute(f"UPDATE users SET {item} = {item} + ? WHERE user_id = ?", (count, user_id))
+            elif item.startswith('case_'):
+                await db.execute(f"UPDATE users SET {item} = {item} + ? WHERE user_id = ?", (count, user_id))
         await db.execute("UPDATE gifts SET status = 'accepted' WHERE gift_id = ?", (gift_id,))
         await db.commit()
         return {'success': True, 'items': items, 'tokens': tokens}
@@ -1762,9 +1702,7 @@ async def accept_gift(gift_id: int, user_id: int) -> dict:
 
 async def decline_gift(gift_id: int, user_id: int) -> bool:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT receiver_id, status FROM gifts WHERE gift_id = ?", (gift_id,)
-        ) as cur:
+        async with db.execute("SELECT receiver_id, status FROM gifts WHERE gift_id = ?", (gift_id,)) as cur:
             row = await cur.fetchone()
         if not row or row[1] != 'pending':
             return False
@@ -1776,14 +1714,10 @@ async def decline_gift(gift_id: int, user_id: int) -> bool:
 
 
 # === Экспедиция ===
-
 async def can_expedition(user_id: int) -> tuple:
-    from datetime import timedelta
     hours = await get_expedition_cooldown_hours(user_id)
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT last_expedition_at FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT last_expedition_at FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row or not row[0]:
             return (True, 0)
@@ -1797,60 +1731,45 @@ async def can_expedition(user_id: int) -> tuple:
 async def set_expedition_time(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
-            "UPDATE users SET last_expedition_at = ? WHERE user_id = ?",
-            (datetime.now().isoformat(), user_id)
+            "UPDATE users SET last_expedition_at = ? WHERE user_id = ?", (datetime.now().isoformat(), user_id)
         )
         await db.commit()
 
 
 async def get_mage_boost(user_id: int) -> bool:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT mage_boost FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT mage_boost FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
             return bool(row[0]) if row else False
 
 
 async def set_mage_boost(user_id: int, value: bool):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "UPDATE users SET mage_boost = ? WHERE user_id = ?",
-            (int(value), user_id)
-        )
+        await db.execute("UPDATE users SET mage_boost = ? WHERE user_id = ?", (int(value), user_id))
         await db.commit()
 
 
 async def add_darbi_debt_cooldown(user_id: int):
-    from datetime import timedelta
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT last_collect_at FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT last_collect_at FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if row and row[0]:
             last = datetime.fromisoformat(row[0])
             new_time = last + timedelta(hours=24)
         else:
             new_time = datetime.now() + timedelta(hours=24)
-        await db.execute(
-            "UPDATE users SET last_collect_at = ? WHERE user_id = ?",
-            (new_time.isoformat(), user_id)
-        )
+        await db.execute("UPDATE users SET last_collect_at = ? WHERE user_id = ?", (new_time.isoformat(), user_id))
         await db.commit()
 
 
 async def reset_collect_cooldown(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "UPDATE users SET last_collect_at = NULL WHERE user_id = ?",
-            (user_id,)
-        )
+        await db.execute("UPDATE users SET last_collect_at = NULL WHERE user_id = ?", (user_id,))
         await db.commit()
 
 
 async def get_expedition_shop_items():
-    from config import ITEM_NAMES, SETS, CASES
+    from config import ITEM_NAMES, ITEM_PRICES, SETS, CASES
     items = []
     for key in ('propusk', 'timer', 'golden_timer', 'package'):
         items.append(('shop', key, ITEM_NAMES[key], ITEM_PRICES[key]))
@@ -1862,12 +1781,9 @@ async def get_expedition_shop_items():
 
 
 # === Премиум ===
-
 async def get_premium_level(user_id: int) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-            "SELECT premium_level, premium_until FROM users WHERE user_id = ?", (user_id,)
-        ) as cur:
+        async with db.execute("SELECT premium_level, premium_until FROM users WHERE user_id = ?", (user_id,)) as cur:
             row = await cur.fetchone()
         if not row:
             return 0
@@ -1878,8 +1794,7 @@ async def get_premium_level(user_id: int) -> int:
             try:
                 if datetime.fromisoformat(until) < datetime.now():
                     await db.execute(
-                        "UPDATE users SET premium_level = 0, premium_until = '' WHERE user_id = ?",
-                        (user_id,)
+                        "UPDATE users SET premium_level = 0, premium_until = '' WHERE user_id = ?", (user_id,)
                     )
                     await db.commit()
                     return 0
@@ -1889,15 +1804,13 @@ async def get_premium_level(user_id: int) -> int:
 
 
 async def set_premium(user_id: int, level: int, days: int = None):
-    from datetime import timedelta
     if days is not None:
         until = (datetime.now() + timedelta(days=days)).isoformat()
     else:
         until = ''
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute(
-            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?",
-            (level, until, user_id)
+            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?", (level, until, user_id)
         )
         await db.commit()
 
@@ -1957,7 +1870,6 @@ async def multiply_tokens_by_premium(user_id: int, amount: int) -> int:
 
 
 # === Промокоды ===
-
 PROMO_REWARD_TYPES = {
     'tokens': '💰 Токены',
     'propusk': '⚡ Пропуски',
@@ -2008,15 +1920,11 @@ async def migrate_promo():
 
 
 def generate_promo_code(length: int = 8) -> str:
-    import random
-    import string
     chars = string.ascii_uppercase + string.digits
     return ''.join(random.choice(chars) for _ in range(length))
 
 
 async def create_promo_code(code: str, reward_type: str, reward_value: int, max_uses: int, expires_days: int) -> str:
-    """Создать промокод. Возвращает 'ok' или ошибку."""
-    from datetime import datetime, timedelta
     if expires_days > 0:
         expires_at = (datetime.now() + timedelta(days=expires_days)).isoformat()
     else:
@@ -2036,8 +1944,8 @@ async def create_promo_code(code: str, reward_type: str, reward_value: int, max_
 async def get_promo_code(code: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT id, code, reward_type, reward_value, max_uses, used_count, expires_at FROM promo_codes WHERE code = ?",
-                (code.upper(),)
+            "SELECT id, code, reward_type, reward_value, max_uses, used_count, expires_at FROM promo_codes WHERE code = ?",
+            (code.upper(),)
         ) as cur:
             return await cur.fetchone()
 
@@ -2045,109 +1953,77 @@ async def get_promo_code(code: str):
 async def is_promo_used_by_user(user_id: int, code: str) -> bool:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT 1 FROM promo_uses WHERE user_id = ? AND code = ?",
-                (user_id, code.upper())
+            "SELECT 1 FROM promo_uses WHERE user_id = ? AND code = ?", (user_id, code.upper())
         ) as cur:
             return (await cur.fetchone()) is not None
 
 
 async def activate_promo_code(user_id: int, code: str) -> dict:
-    """Активировать промокод. Возвращает результат."""
-    from datetime import datetime
     promo = await get_promo_code(code)
     if not promo:
         return {'success': False, 'reason': 'not_found'}
-
     pid, pcode, reward_type, reward_value, max_uses, used_count, expires_at = promo
-
-    # Проверка срока
     if expires_at and expires_at != '':
         try:
             if datetime.fromisoformat(expires_at) < datetime.now():
                 return {'success': False, 'reason': 'expired'}
         except Exception:
             pass
-
-    # Проверка: использован ли пользователем
     if await is_promo_used_by_user(user_id, code):
         return {'success': False, 'reason': 'already_used'}
-
-    # Проверка лимита
     if max_uses > 0 and used_count >= max_uses:
         return {'success': False, 'reason': 'limit'}
-
-    # Начисление награды
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await apply_promo_reward(db, user_id, reward_type, reward_value)
-
-        # Обновить счётчик
-        await db.execute(
-            "UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (pid,)
-        )
-        await db.execute(
-            "INSERT INTO promo_uses (user_id, code) VALUES (?, ?)",
-            (user_id, code.upper())
-        )
+        await db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (pid,))
+        await db.execute("INSERT INTO promo_uses (user_id, code) VALUES (?, ?)", (user_id, code.upper()))
         await db.commit()
-
     return {'success': True, 'reward_type': reward_type, 'reward_value': reward_value}
 
 
 async def apply_promo_reward(db, user_id: int, reward_type: str, reward_value: int):
-    """Применить награду промокода. db — активное соединение."""
     if reward_type == 'tokens':
         await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type == 'propusk':
-        await db.execute("UPDATE users SET propusk_count = propusk_count + ? WHERE user_id = ?",
-                         (reward_value, user_id))
+        await db.execute("UPDATE users SET propusk_count = propusk_count + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type == 'timer':
         await db.execute("UPDATE users SET has_timer = 1 WHERE user_id = ?", (user_id,))
     elif reward_type == 'golden_timer':
         await db.execute("UPDATE users SET has_golden_timer = 1 WHERE user_id = ?", (user_id,))
     elif reward_type == 'package':
-        await db.execute("UPDATE users SET package_count = package_count + ? WHERE user_id = ?",
-                         (reward_value, user_id))
+        await db.execute("UPDATE users SET package_count = package_count + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type.startswith('set_'):
-        await db.execute(f"UPDATE users SET {reward_type} = {reward_type} + ? WHERE user_id = ?",
-                         (reward_value, user_id))
+        await db.execute(f"UPDATE users SET {reward_type} = {reward_type} + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type.startswith('case_'):
-        # Кейсы не хранятся в инвентаре — сразу открываем
-        pass  # Обработаем отдельно в handler
+        await db.execute(f"UPDATE users SET {reward_type} = {reward_type} + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type.startswith('premium_'):
         level = int(reward_type.split('_')[1])
         days = reward_value if reward_value > 0 else None
-        from datetime import datetime, timedelta
         if days is not None:
             until = (datetime.now() + timedelta(days=days)).isoformat()
         else:
             until = ''
         await db.execute(
-            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?",
-            (level, until, user_id)
+            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?", (level, until, user_id)
         )
     elif reward_type == 'random_card':
-        # reward_value = минимальный индекс редкости (0=common, 7=secret)
         from config import RARITY_ORDER
         min_rarity_idx = min(reward_value, len(RARITY_ORDER) - 1)
         allowed = RARITY_ORDER[:min_rarity_idx + 1]
         placeholders = ",".join("?" * len(allowed))
         async with db.execute(
-                f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) ORDER BY RANDOM() LIMIT 1",
-                allowed
+            f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) ORDER BY RANDOM() LIMIT 1", allowed
         ) as cur:
             row = await cur.fetchone()
         if row:
-            await db.execute(
-                "INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)",
-                (user_id, row[0])
-            )
+            await db.execute("INSERT INTO user_cards (user_id, card_id) VALUES (?, ?)", (user_id, row[0]))
 
 
 async def get_all_promo_codes(offset: int = 0, limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT id, code, reward_type, reward_value, max_uses, used_count, expires_at FROM promo_codes ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset)
+            "SELECT id, code, reward_type, reward_value, max_uses, used_count, expires_at FROM promo_codes ORDER BY id DESC LIMIT ? OFFSET ?",
+            (limit, offset)
         ) as cur:
             return await cur.fetchall()
 
@@ -2164,8 +2040,8 @@ async def delete_promo_code(promo_id: int):
         await db.execute("DELETE FROM promo_codes WHERE id = ?", (promo_id,))
         await db.commit()
 
-# === Ивенты: сезонные карточки и распродажи ===
 
+# === Ивенты: сезонные карточки и распродажи ===
 async def migrate_events():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute("""
@@ -2193,8 +2069,16 @@ async def migrate_events():
         await db.commit()
 
 
+async def migrate_sales_type():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        try:
+            await db.execute("ALTER TABLE sales ADD COLUMN sale_type TEXT DEFAULT 'shop'")
+        except aiosqlite.OperationalError:
+            pass
+        await db.commit()
+
+
 async def get_active_seasonal_events() -> list:
-    """Вернуть список активных сезонных ивентов"""
     now = datetime.now().isoformat()
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
@@ -2218,10 +2102,8 @@ async def create_seasonal_event(name: str, card_id: int, chance: float, starts_a
 async def get_all_seasonal_events():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
-            SELECT s.id, s.name, s.card_id, s.chance, s.starts_at, s.ends_at, s.active,
-                   c.artwork_name, c.rarity
-            FROM seasonal_events s
-            LEFT JOIN cards c ON s.card_id = c.card_id
+            SELECT s.id, s.name, s.card_id, s.chance, s.starts_at, s.ends_at, s.active, c.artwork_name, c.rarity
+            FROM seasonal_events s LEFT JOIN cards c ON s.card_id = c.card_id
             ORDER BY s.id DESC
         """) as cur:
             return await cur.fetchall()
@@ -2245,32 +2127,45 @@ async def delete_seasonal_event(event_id: int):
         await db.commit()
 
 
-async def get_active_sale() -> dict:
-    """Вернуть текущую активную распродажу или None"""
+async def get_active_sale(sale_type: str = None):
     now = datetime.now().isoformat()
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute("""
-            SELECT id, name, discount_percent, starts_at, ends_at
-            FROM sales
-            WHERE active = 1 AND starts_at <= ? AND ends_at > ?
-            ORDER BY id DESC LIMIT 1
-        """, (now, now)) as cur:
-            row = await cur.fetchone()
+        if sale_type:
+            async with db.execute("""
+                SELECT id, name, discount_percent, starts_at, ends_at, sale_type
+                FROM sales
+                WHERE active = 1 AND starts_at <= ? AND ends_at > ?
+                  AND (sale_type = ? OR sale_type = 'all')
+                ORDER BY id DESC LIMIT 1
+            """, (now, now, sale_type)) as cur:
+                row = await cur.fetchone()
+        else:
+            async with db.execute("""
+                SELECT id, name, discount_percent, starts_at, ends_at, sale_type
+                FROM sales
+                WHERE active = 1 AND starts_at <= ? AND ends_at > ?
+                ORDER BY id DESC LIMIT 1
+            """, (now, now)) as cur:
+                row = await cur.fetchone()
         if not row:
             return None
         return {
             'id': row[0], 'name': row[1], 'discount': row[2],
-            'starts_at': row[3], 'ends_at': row[4]
+            'starts_at': row[3], 'ends_at': row[4], 'sale_type': row[5]
         }
 
 
-async def create_sale(name: str, discount: int, starts_at: str, ends_at: str) -> int:
+async def create_sale(name: str, discount: int, starts_at: str, ends_at: str, sale_type: str = 'shop') -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        # Деактивируем старые распродажи
-        await db.execute("UPDATE sales SET active = 0")
+        if sale_type == 'all':
+            await db.execute("UPDATE sales SET active = 0")
+        else:
+            await db.execute(
+                "UPDATE sales SET active = 0 WHERE sale_type = ? OR sale_type = 'all'", (sale_type,)
+            )
         cur = await db.execute(
-            "INSERT INTO sales (name, discount_percent, starts_at, ends_at) VALUES (?, ?, ?, ?)",
-            (name, discount, starts_at, ends_at)
+            "INSERT INTO sales (name, discount_percent, starts_at, ends_at, sale_type) VALUES (?, ?, ?, ?, ?)",
+            (name, discount, starts_at, ends_at, sale_type)
         )
         await db.commit()
         return cur.lastrowid
@@ -2279,7 +2174,7 @@ async def create_sale(name: str, discount: int, starts_at: str, ends_at: str) ->
 async def get_all_sales():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT id, name, discount_percent, starts_at, ends_at, active FROM sales ORDER BY id DESC"
+            "SELECT id, name, discount_percent, starts_at, ends_at, active, sale_type FROM sales ORDER BY id DESC"
         ) as cur:
             return await cur.fetchall()
 
@@ -2291,14 +2186,12 @@ async def delete_sale(sale_id: int):
 
 
 def apply_sale_discount(price: int, sale: dict) -> int:
-    """Применить скидку распродажи к цене"""
     if not sale:
         return price
     return max(1, int(price * (100 - sale['discount']) / 100))
 
 
 # === Турниры ===
-
 async def migrate_tournaments():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute("""
@@ -2327,9 +2220,7 @@ async def migrate_tournaments():
         await db.commit()
 
 
-async def create_tournament(name: str, starts_at: str, ends_at: str,
-                            prize_1: int, prize_2: int, prize_3: int,
-                            points_config: str) -> int:
+async def create_tournament(name: str, starts_at: str, ends_at: str, prize_1: int, prize_2: int, prize_3: int, points_config: str) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         cur = await db.execute(
             "INSERT INTO tournaments (name, starts_at, ends_at, prize_1, prize_2, prize_3, points_config) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -2363,8 +2254,7 @@ async def get_tournament_leaderboard(tournament_id: int, limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
             SELECT ts.user_id, ts.score, u.username, u.first_name
-            FROM tournament_scores ts
-            LEFT JOIN users u ON ts.user_id = u.user_id
+            FROM tournament_scores ts LEFT JOIN users u ON ts.user_id = u.user_id
             WHERE ts.tournament_id = ?
             ORDER BY ts.score DESC LIMIT ?
         """, (tournament_id, limit)) as cur:
@@ -2374,8 +2264,7 @@ async def get_tournament_leaderboard(tournament_id: int, limit: int = 10):
 async def get_user_tournament_score(tournament_id: int, user_id: int) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT score FROM tournament_scores WHERE tournament_id = ? AND user_id = ?",
-                (tournament_id, user_id)
+            "SELECT score FROM tournament_scores WHERE tournament_id = ? AND user_id = ?", (tournament_id, user_id)
         ) as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
@@ -2384,8 +2273,7 @@ async def get_user_tournament_score(tournament_id: int, user_id: int) -> int:
 async def add_tournament_score(tournament_id: int, user_id: int, points: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT score FROM tournament_scores WHERE tournament_id = ? AND user_id = ?",
-                (tournament_id, user_id)
+            "SELECT score FROM tournament_scores WHERE tournament_id = ? AND user_id = ?", (tournament_id, user_id)
         ) as cur:
             row = await cur.fetchone()
         if row:
@@ -2402,22 +2290,17 @@ async def add_tournament_score(tournament_id: int, user_id: int, points: int):
 
 
 async def finalize_tournament(tournament_id: int, bot=None):
-    """Завершить турнир и начислить призы"""
-    import json
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT prize_1, prize_2, prize_3, status FROM tournaments WHERE id = ?",
-                (tournament_id,)
+            "SELECT prize_1, prize_2, prize_3, status FROM tournaments WHERE id = ?", (tournament_id,)
         ) as cur:
             row = await cur.fetchone()
         if not row or row[3] != 'active':
             return None
         p1, p2, p3, _ = row
-
         leaderboard = await get_tournament_leaderboard(tournament_id, 3)
         prizes = [p1, p2, p3]
         results = []
-
         for i, (uid, score, username, fname) in enumerate(leaderboard):
             prize = prizes[i] if i < len(prizes) else 0
             if prize > 0:
@@ -2427,14 +2310,11 @@ async def finalize_tournament(tournament_id: int, bot=None):
                     try:
                         await bot.send_message(
                             uid,
-                            f"🏆 <b>Турнир завершён!</b>\n\n"
-                            f"Ты занял <b>{i + 1} место</b>!\n"
-                            f"Награда: <b>{prize}</b> 🪙",
+                            f"🏆 <b>Турнир завершён!</b>\n\nТы занял <b>{i + 1} место</b>!\nНаграда: <b>{prize}</b> 🪙",
                             parse_mode="HTML"
                         )
                     except Exception:
                         pass
-
         await db.execute("UPDATE tournaments SET status = 'finished' WHERE id = ?", (tournament_id,))
         await db.commit()
         return results
@@ -2450,14 +2330,11 @@ async def delete_tournament(tournament_id: int):
 async def get_finished_tournaments_to_finalize():
     now = datetime.now().isoformat()
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-                "SELECT id FROM tournaments WHERE status = 'active' AND ends_at <= ?", (now,)
-        ) as cur:
+        async with db.execute("SELECT id FROM tournaments WHERE status = 'active' AND ends_at <= ?", (now,)) as cur:
             return [r[0] for r in await cur.fetchall()]
 
 
 # === Лотерея ===
-
 async def migrate_lotteries():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute("""
@@ -2485,8 +2362,7 @@ async def migrate_lotteries():
         await db.commit()
 
 
-async def create_lottery(name: str, ticket_price: int, draw_at: str,
-                         prize_type: str, prize_value: int, prize_detail: str) -> int:
+async def create_lottery(name: str, ticket_price: int, draw_at: str, prize_type: str, prize_value: int, prize_detail: str) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         cur = await db.execute(
             "INSERT INTO lotteries (name, ticket_price, draw_at, prize_type, prize_value, prize_detail) VALUES (?, ?, ?, ?, ?, ?)",
@@ -2517,11 +2393,8 @@ async def get_all_lotteries():
 
 
 async def buy_lottery_ticket(lottery_id: int, user_id: int, quantity: int = 1) -> str:
-    """Купить билеты. Возвращает 'ok', 'no_money', 'no_lottery'"""
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-                "SELECT ticket_price, status FROM lotteries WHERE id = ?", (lottery_id,)
-        ) as cur:
+        async with db.execute("SELECT ticket_price, status FROM lotteries WHERE id = ?", (lottery_id,)) as cur:
             row = await cur.fetchone()
         if not row or row[1] != 'active':
             return 'no_lottery'
@@ -2532,8 +2405,7 @@ async def buy_lottery_ticket(lottery_id: int, user_id: int, quantity: int = 1) -
             return 'no_money'
         await db.execute("UPDATE users SET tokens = tokens - ? WHERE user_id = ?", (price, user_id))
         async with db.execute(
-                "SELECT quantity FROM lottery_tickets WHERE lottery_id = ? AND user_id = ?",
-                (lottery_id, user_id)
+            "SELECT quantity FROM lottery_tickets WHERE lottery_id = ? AND user_id = ?", (lottery_id, user_id)
         ) as cur:
             existing = await cur.fetchone()
         if existing:
@@ -2553,20 +2425,17 @@ async def buy_lottery_ticket(lottery_id: int, user_id: int, quantity: int = 1) -
 async def get_user_lottery_tickets(lottery_id: int, user_id: int) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT quantity FROM lottery_tickets WHERE lottery_id = ? AND user_id = ?",
-                (lottery_id, user_id)
+            "SELECT quantity FROM lottery_tickets WHERE lottery_id = ? AND user_id = ?", (lottery_id, user_id)
         ) as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
 
 
 async def get_lottery_buyers(lottery_id: int):
-    """Получить список покупателей с количеством билетов"""
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("""
             SELECT lt.user_id, lt.quantity, u.username, u.first_name
-            FROM lottery_tickets lt
-            LEFT JOIN users u ON lt.user_id = u.user_id
+            FROM lottery_tickets lt LEFT JOIN users u ON lt.user_id = u.user_id
             WHERE lt.lottery_id = ?
             ORDER BY lt.quantity DESC
         """, (lottery_id,)) as cur:
@@ -2576,55 +2445,42 @@ async def get_lottery_buyers(lottery_id: int):
 async def get_total_lottery_tickets(lottery_id: int) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT COALESCE(SUM(quantity), 0) FROM lottery_tickets WHERE lottery_id = ?",
-                (lottery_id,)
+            "SELECT COALESCE(SUM(quantity), 0) FROM lottery_tickets WHERE lottery_id = ?", (lottery_id,)
         ) as cur:
             row = await cur.fetchone()
             return row[0] if row else 0
 
 
 async def finalize_lottery(lottery_id: int, bot=None):
-    """Провести розыгрыш лотереи"""
-    import random
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-                "SELECT prize_type, prize_value, prize_detail, status FROM lotteries WHERE id = ?",
-                (lottery_id,)
+            "SELECT prize_type, prize_value, prize_detail, status FROM lotteries WHERE id = ?", (lottery_id,)
         ) as cur:
             row = await cur.fetchone()
         if not row or row[3] != 'active':
             return None
         prize_type, prize_value, prize_detail, _ = row
-
         buyers = await get_lottery_buyers(lottery_id)
         if not buyers:
             await db.execute("UPDATE lotteries SET status = 'no_buyers' WHERE id = ?", (lottery_id,))
             await db.commit()
             return {'winner': None, 'prize_type': prize_type}
-
-        # Создаём пул билетов (чем больше билетов — тем выше шанс)
         ticket_pool = []
         for uid, qty, _, _ in buyers:
             ticket_pool.extend([uid] * qty)
-
         winner_id = random.choice(ticket_pool)
-
-        # Начислить приз
         await apply_lottery_prize(db, winner_id, prize_type, prize_value, prize_detail)
         await db.execute("UPDATE lotteries SET status = 'finished' WHERE id = ?", (lottery_id,))
         await db.commit()
-
         if bot:
             try:
                 await bot.send_message(
                     winner_id,
-                    f"🎉 <b>Поздравляем! Ты выиграл в лотерее!</b>\n\n"
-                    f"Приз: {prize_detail or prize_type} ({prize_value})",
+                    f"🎉 <b>Поздравляем! Ты выиграл в лотерее!</b>\n\nПриз: {prize_detail or prize_type} ({prize_value})",
                     parse_mode="HTML"
                 )
             except Exception:
                 pass
-
         return {'winner': winner_id, 'prize_type': prize_type, 'prize_value': prize_value}
 
 
@@ -2637,14 +2493,14 @@ async def apply_lottery_prize(db, user_id: int, prize_type: str, prize_value: in
         await db.execute("UPDATE users SET package_count = package_count + ? WHERE user_id = ?", (prize_value, user_id))
     elif prize_type.startswith('set_'):
         await db.execute(f"UPDATE users SET {prize_type} = {prize_type} + ? WHERE user_id = ?", (prize_value, user_id))
+    elif prize_type.startswith('case_'):
+        await db.execute(f"UPDATE users SET {prize_type} = {prize_type} + ? WHERE user_id = ?", (prize_value, user_id))
     elif prize_type.startswith('premium_'):
         level = int(prize_type.split('_')[1])
-        from datetime import datetime, timedelta
         days = prize_value if prize_value > 0 else None
         until = (datetime.now() + timedelta(days=days)).isoformat() if days else ''
         await db.execute(
-            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?",
-            (level, until, user_id)
+            "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?", (level, until, user_id)
         )
 
 
@@ -2658,7 +2514,5 @@ async def delete_lottery(lottery_id: int):
 async def get_finished_lotteries_to_finalize():
     now = datetime.now().isoformat()
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute(
-                "SELECT id FROM lotteries WHERE status = 'active' AND draw_at <= ?", (now,)
-        ) as cur:
+        async with db.execute("SELECT id FROM lotteries WHERE status = 'active' AND draw_at <= ?", (now,)) as cur:
             return [r[0] for r in await cur.fetchall()]
