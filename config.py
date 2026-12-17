@@ -44,11 +44,11 @@ GOLDEN_TIMER_REDUCTION = 2 * 60 * 60
 
 SETS = {
     'budget': {
-        'name': '🟤 Бюджетный набор', 'price': 50, 'min': 1, 'max': 3,
+        'name': '🟤 Бюджетный набор', 'price': 70, 'min': 1, 'max': 3,
         'rarities': ['common', 'uncommon'], 'bonus': {}
     },
     'standard': {
-        'name': '⚪ Стандартный набор', 'price': 120, 'min': 2, 'max': 5,
+        'name': '⚪ Стандартный набор', 'price': 170, 'min': 2, 'max': 5,
         'rarities': ['common', 'uncommon', 'rare'], 'bonus': {}
     },
     'premium': {
@@ -67,11 +67,11 @@ SETS = {
 
 CASES = {
     'wood': {
-        'name': '🪵 Деревянный кейс', 'price': 200,
+        'name': '🪵 Деревянный кейс', 'price': 300,
         'drops': [('propusk', 1, 2), ('set', 'budget', 1, 2), ('chance_set', 'standard', 0.5)]
     },
     'iron': {
-        'name': '⚙️ Железный кейс', 'price': 440,
+        'name': '⚙️ Железный кейс', 'price': 700,
         'drops': [('propusk', 1, 3), ('set', 'budget', 0, 3), ('set', 'standard', 1, 2), ('chance_set', 'premium', 0.5)]
     },
     'bronze': {
