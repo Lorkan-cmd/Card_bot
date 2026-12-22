@@ -12,7 +12,7 @@ from database.db import (
     complete_daily_task, multiply_tokens_by_premium,
     get_case_count, add_case, spend_case, increment_sets_opened,
     check_achievements, ACHIEVEMENTS,
-    get_active_sale, apply_sale_discount
+    get_active_sale, apply_sale_discount,get_set_price, get_premium_level
 )
 from config import (
     ITEM_PRICES, ITEM_LIMITS, ITEM_NAMES, SETS, CASES,
@@ -135,7 +135,10 @@ async def show_sets(callback: CallbackQuery, uid: int):
     sale = await get_active_sale('sets')
     state = await get_market_state(uid)
     tokens = state[0] if state else 0
+    level = await get_premium_level(uid)
     text = f"🎁 <b>Наборы</b>\n🪙 Баланс: <b>{tokens}</b>\n"
+    if level >= 1:
+        text += "💎 Премиум: специальные цены\n"
     if sale:
         text += f"\n⚡ <b>РАСПРОДАЖА: {sale['name']} (-{sale['discount']}%)</b>\n⏰ До: {sale['ends_at'][:16]}\n\n"
     else:
@@ -143,8 +146,9 @@ async def show_sets(callback: CallbackQuery, uid: int):
     builder = InlineKeyboardBuilder()
     for key, cfg in SETS.items():
         owned = await get_set_count(uid, key)
-        price = apply_sale_discount(cfg['price'], sale)
-        price_text = f"<b>{price}</b> 🪙 ~~{cfg['price']}~~" if sale else f"<b>{cfg['price']}</b> 🪙"
+        base = await get_set_price(uid, key)
+        price = apply_sale_discount(base, sale)
+        price_text = f"<b>{price}</b> 🪙 ~~{base}~~" if sale else f"<b>{base}</b> 🪙"
         text += (
             f"{cfg['name']} — {price_text}\n"
             f"   Карточек: {cfg['min']}–{cfg['max']} | В наличии: {owned}\n"
@@ -159,14 +163,14 @@ async def show_sets(callback: CallbackQuery, uid: int):
 async def cb_market_buyset(callback: CallbackQuery):
     uid = callback.from_user.id
     key = callback.data.split(":")[2]
-    cfg = SETS[key]
     sale = await get_active_sale('sets')
-    price = apply_sale_discount(cfg['price'], sale)
+    base = await get_set_price(uid, key)
+    price = apply_sale_discount(base, sale)
     if not await spend_tokens(uid, price):
         await callback.answer("❌ Не хватает токенов", show_alert=True)
         return
     await add_set(uid, key)
-    await callback.answer(f"✅ Куплено: {cfg['name']}")
+    await callback.answer(f"✅ Куплено: {SETS[key]['name']}")
     await show_sets(callback, uid)
 
 

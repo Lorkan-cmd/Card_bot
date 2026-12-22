@@ -24,7 +24,10 @@ from handlers.events import (
 
 router = Router()
 
-VALID_RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'divine', 'secret']
+VALID_RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'divine', 'secret',
+                  'astral', 'absolute', 'forbidden']
+RARITY_HINT = ("common / uncommon / rare / epic / legendary / mythical / divine / secret / "
+               "astral / absolute / forbidden")
 
 
 def is_admin(user_id: int) -> bool:
@@ -42,7 +45,6 @@ ADMIN_SECTIONS = [
     ("🔒 Блокировка", "block"),
     ("📢 Рассылка", "broadcast"),
 ]
-
 SECTION_NAMES = {
     "users": "Список пользователей",
     "promo": "Промокоды",
@@ -136,10 +138,8 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("❌ Нет доступа", show_alert=True)
         return
-
     parts = callback.data.split(":")
     section = parts[1]
-
     if section == "stats":
         await show_admin_stats(callback)
         await callback.answer()
@@ -289,7 +289,6 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
     if section == "block_user":
         await cb_toggle_ban(callback)
         return
-
     name = SECTION_NAMES.get(section, section)
     await callback.answer(f"🚧 «{name}» — в разработке", show_alert=True)
 
@@ -302,7 +301,6 @@ async def show_admin_stats(callback: CallbackQuery):
     issued = await get_total_issued_cards()
     unique_issued = await get_unique_issued_cards()
     cards_by_rarity = await get_cards_by_rarity()
-
     text = (
         "📊 <b>Статистика бота</b>\n\n"
         f"👥 Пользователей: <b>{total_users}</b>\n"
@@ -318,7 +316,6 @@ async def show_admin_stats(callback: CallbackQuery):
         name = RARITY_NAMES.get(rarity, rarity.capitalize())
         count = cards_by_rarity.get(rarity, 0)
         text += f"{emoji} {name}: <b>{count}</b>\n"
-
     builder = InlineKeyboardBuilder()
     builder.button(text="🔄 Обновить", callback_data="admin:stats")
     builder.button(text="⬅️ Назад в меню", callback_data="admin:menu")
@@ -335,7 +332,6 @@ async def show_users_list(callback: CallbackQuery, page: int):
     users = await get_users_list(offset, limit)
     total = await get_total_users()
     total_pages = max(1, (total + limit - 1) // limit)
-
     if not users:
         text = "👥 Список пользователей пуст."
     else:
@@ -345,7 +341,6 @@ async def show_users_list(callback: CallbackQuery, page: int):
             username = f"@{username}" if username else "—"
             prem_icon = "💎 " if prem else ""
             text += f"{prem_icon}<b>{uid}</b> {username} ({fname})\n"
-
     builder = InlineKeyboardBuilder()
     for u in users:
         uid = u[0]
@@ -373,7 +368,6 @@ async def show_user_profile(callback: CallbackQuery, target_uid: int):
     if not stats:
         await callback.answer("Пользователь не найден", show_alert=True)
         return
-
     u = stats["user"]
     uid = u[0]
     username = u[1] or ""
@@ -381,10 +375,8 @@ async def show_user_profile(callback: CallbackQuery, target_uid: int):
     reg = u[3]
     prem = u[4]
     username = f"@{username}" if username else "—"
-
     is_banned = await get_user_ban_status(uid)
     ban_status = "🔒 Заблокирован" if is_banned else "✅ Активен"
-
     text = (
         f"👤 <b>Профиль пользователя</b>\n\n"
         f"🆔 ID: <code>{uid}</code>\n"
@@ -408,7 +400,6 @@ async def show_user_profile(callback: CallbackQuery, target_uid: int):
             has_rarity = True
     if not has_rarity:
         text += "— пусто —\n"
-
     builder = InlineKeyboardBuilder()
     if is_banned:
         builder.button(text="✅ Разблокировать", callback_data=f"admin:block_user:{uid}")
@@ -548,10 +539,7 @@ async def process_edit_text(message: Message, state: FSMContext):
     value = message.text.strip()
     if field == 'rarity':
         if value.lower() not in VALID_RARITIES:
-            await message.answer(
-                "❌ Неверная редкость. Выбери:\n"
-                "common / uncommon / rare / epic / legendary / mythical / divine / secret"
-            )
+            await message.answer("❌ Неверная редкость. Выбери:\n" + RARITY_HINT)
             return
         value = value.lower()
     await update_card(data['card_id'], **{field: value})
@@ -665,30 +653,21 @@ async def process_image_photo(message: Message, state: FSMContext):
     photo = message.photo[-1]
     await state.update_data(image_url=photo.file_id, is_file=True)
     await state.set_state(AddCardState.rarity)
-    await message.answer(
-        "✨ Выбери редкость:\n"
-        "common / uncommon / rare / epic / legendary / mythical / divine / secret"
-    )
+    await message.answer("✨ Выбери редкость:\n" + RARITY_HINT)
 
 
 @router.message(AddCardState.image, F.text)
 async def process_image_url(message: Message, state: FSMContext):
     await state.update_data(image_url=message.text.strip(), is_file=False)
     await state.set_state(AddCardState.rarity)
-    await message.answer(
-        "✨ Выбери редкость:\n"
-        "common / uncommon / rare / epic / legendary / mythical / divine / secret"
-    )
+    await message.answer("✨ Выбери редкость:\n" + RARITY_HINT)
 
 
 @router.message(AddCardState.rarity)
 async def process_rarity(message: Message, state: FSMContext):
     rarity = message.text.strip().lower()
     if rarity not in VALID_RARITIES:
-        await message.answer(
-            "❌ Неверная редкость. Выбери:\n"
-            "common / uncommon / rare / epic / legendary / mythical / divine / secret"
-        )
+        await message.answer("❌ Неверная редкость. Выбери:\n" + RARITY_HINT)
         return
     data = await state.get_data()
     card_id = await add_card(
@@ -702,7 +681,6 @@ async def process_rarity(message: Message, state: FSMContext):
 
 
 # === Промокоды ===
-
 async def cb_admin_promo(callback: CallbackQuery):
     builder = InlineKeyboardBuilder()
     builder.button(text="➕ Создать промокод", callback_data="admin:promo_create")
@@ -774,9 +752,7 @@ async def cb_admin_promo_reward(callback: CallbackQuery, state: FSMContext):
     reward_type = callback.data.split(":")[2]
     await state.update_data(reward_type=reward_type)
     await state.set_state(AdminPromoState.reward_value)
-
     reward_name = PROMO_REWARD_TYPES[reward_type]
-
     if reward_type == 'tokens':
         await callback.message.answer(f"💰 Введи количество токенов для {reward_name}:")
     elif reward_type in ('propusk', 'package'):
@@ -793,8 +769,7 @@ async def cb_admin_promo_reward(callback: CallbackQuery, state: FSMContext):
     elif reward_type.startswith('premium_'):
         await callback.message.answer(f"💎 Введи количество дней премиума (0 = навсегда):")
     elif reward_type == 'random_card':
-        await callback.message.answer("🎴 Введи максимальный индекс редкости (0=common, 7=secret):")
-
+        await callback.message.answer("🎴 Введи максимальный индекс редкости (0=секретная, 7=обычная; новые редкости не входят):")
     await callback.answer()
 
 
@@ -832,19 +807,15 @@ async def process_promo_expires(message: Message, state: FSMContext):
     expires_days = int(message.text.strip())
     data = await state.get_data()
     await state.clear()
-
     code = data['code']
     reward_type = data['reward_type']
     reward_value = data['reward_value']
     max_uses = data['max_uses']
-
     result = await create_promo_code(code, reward_type, reward_value, max_uses, expires_days)
-
     if result == 'ok':
         reward_name = PROMO_REWARD_TYPES.get(reward_type, reward_type)
         expires_text = f"{expires_days} дней" if expires_days > 0 else "бессрочно"
         uses_text = f"{max_uses} использований" if max_uses > 0 else "без лимита"
-
         await message.answer(
             f"✅ <b>Промокод создан!</b>\n\n"
             f"🎟️ Код: <code>{code}</code>\n"
@@ -878,10 +849,8 @@ async def show_promo_list(callback: CallbackQuery, page: int):
     promos = await get_all_promo_codes(offset, limit)
     total = await count_promo_codes()
     pages = max(1, (total + limit - 1) // limit)
-
     text = f"📋 <b>Список промокодов</b> (стр. {page + 1}/{pages})\n\n"
     builder = InlineKeyboardBuilder()
-
     if not promos:
         text += "— промокодов нет —\n"
     else:
@@ -892,17 +861,14 @@ async def show_promo_list(callback: CallbackQuery, page: int):
             text += f"🎟️ <b>{code}</b>\n"
             text += f"   {reward_name} ({reward_value}) | {uses_text} | до {expires_text}\n\n"
             builder.button(text=f"🗑️ Удалить {code}", callback_data=f"admin:promo_delete:{pid}")
-
     if pages > 1:
         if page > 0:
             builder.button(text="⬅️", callback_data=f"admin:promo_list_page:{page - 1}")
         builder.button(text=f"{page + 1}/{pages}", callback_data="noop")
         if page < pages - 1:
             builder.button(text="➡️", callback_data=f"admin:promo_list_page:{page + 1}")
-
     builder.button(text="⬅️ Назад", callback_data="admin:promo")
     builder.adjust(1, 3, 1)
-
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     except Exception:
@@ -916,7 +882,6 @@ async def cb_admin_promo_delete(callback: CallbackQuery, promo_id: int):
 
 
 # === Рассылка ===
-
 async def cb_broadcast_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(BroadcastState.content)
     await callback.message.answer(
@@ -976,7 +941,6 @@ async def send_broadcast(message: Message, bot: Bot, content_type: str, **kwargs
 
 
 # === Токены ===
-
 async def cb_tokens_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TokenState.identifier)
     await callback.message.answer(
@@ -1045,7 +1009,6 @@ async def cb_tokens_user_from_profile(callback: CallbackQuery, state: FSMContext
 
 
 # === Сообщение юзеру ===
-
 async def cb_message_user_start(callback: CallbackQuery, state: FSMContext):
     user_id = int(callback.data.split(":")[2])
     await state.update_data(target_user_id=user_id)
@@ -1072,7 +1035,6 @@ async def process_message_user(message: Message, state: FSMContext, bot: Bot):
 
 
 # === Блокировка ===
-
 async def cb_toggle_ban(callback: CallbackQuery):
     user_id = int(callback.data.split(":")[2])
     new_status = await toggle_user_ban(user_id)
@@ -1084,7 +1046,6 @@ async def cb_toggle_ban(callback: CallbackQuery):
 
 
 # === Отмена ===
-
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
     current_state = await state.get_state()

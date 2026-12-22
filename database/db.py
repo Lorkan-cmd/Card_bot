@@ -5,7 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 import aiosqlite
 
-from config import DATABASE_PATH, RARITY_CHANCES, CARD_PRICES, ALLOWED_AUCTION_RARITIES
+from config import (
+    DATABASE_PATH, RARITY_CHANCES, CARD_PRICES,
+    ALLOWED_AUCTION_RARITIES, COLLECT_ONLY_RARITIES
+)
 
 # === Премиум константы ===
 PREMIUM_RARITY_BONUS = {
@@ -324,8 +327,8 @@ async def get_random_card():
 
 async def get_random_card_by_rarity():
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        rarities = list(RARITY_CHANCES.keys())
-        weights = list(RARITY_CHANCES.values())
+        rarities = [r for r in RARITY_CHANCES if r not in COLLECT_ONLY_RARITIES]
+        weights = [RARITY_CHANCES[r] for r in rarities]
         chosen_rarity = random.choices(rarities, weights=weights, k=1)[0]
         async with db.execute(
             "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen_rarity,)
@@ -664,6 +667,14 @@ async def use_propusk(user_id: int) -> bool:
 
 
 # === Наборы ===
+async def get_set_price(user_id: int, key: str) -> int:
+    from config import SETS, SETS_PREMIUM_PRICES
+    level = await get_premium_level(user_id)
+    if level >= 1:
+        return SETS_PREMIUM_PRICES.get(key, SETS[key]['price'])
+    return SETS[key]['price']
+
+
 async def get_set_count(user_id: int, key: str) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(f"SELECT set_{key} FROM users WHERE user_id = ?", (user_id,)) as cur:
@@ -1370,7 +1381,7 @@ async def get_daily_info(user_id: int):
         return (streak, None)
 
 
-# === Рейтинг ===
+# === Топ игроков ===
 async def get_top_tokens(limit: int = 10):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
@@ -2008,8 +2019,9 @@ async def apply_promo_reward(db, user_id: int, reward_type: str, reward_value: i
         )
     elif reward_type == 'random_card':
         from config import RARITY_ORDER
-        min_rarity_idx = min(reward_value, len(RARITY_ORDER) - 1)
-        allowed = RARITY_ORDER[:min_rarity_idx + 1]
+        base_order = [r for r in RARITY_ORDER if r not in COLLECT_ONLY_RARITIES]
+        min_rarity_idx = min(reward_value, len(base_order) - 1)
+        allowed = base_order[:min_rarity_idx + 1]
         placeholders = ",".join("?" * len(allowed))
         async with db.execute(
             f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) ORDER BY RANDOM() LIMIT 1", allowed
