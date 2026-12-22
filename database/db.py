@@ -1323,7 +1323,16 @@ async def get_user_by_username(username: str):
 
 
 # === Ежедневный бонус ===
-DAILY_REWARDS = [100, 150, 200, 250, 300, 400, 500]
+DAILY_REWARDS = [100, 150, 200, 250, 300, 400, 500]  # legacy, не используется
+
+DAILY_BASE_REWARD = 100
+DAILY_GROWTH = 0.10
+
+
+def get_daily_reward(streak: int) -> int:
+    if streak < 1:
+        streak = 1
+    return int(round(DAILY_BASE_REWARD * (1 + DAILY_GROWTH * (streak - 1))))
 
 
 async def claim_daily(user_id: int):
@@ -1352,9 +1361,7 @@ async def claim_daily(user_id: int):
         else:
             streak = 1
             total = 1
-        if streak > 7:
-            streak = 1
-        reward = DAILY_REWARDS[streak - 1]
+        reward = get_daily_reward(streak)
         premium_bonus = await get_premium_daily_bonus(user_id)
         total_reward = await multiply_tokens_by_premium(user_id, reward + premium_bonus)
         await db.execute(
@@ -1381,6 +1388,21 @@ async def get_daily_info(user_id: int):
                 return (streak, remaining)
         return (streak, None)
 
+async def set_daily_streak(user_id: int, days: int) -> bool:
+    if days < 0:
+        return False
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT streak_total FROM users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return False
+        total = row[0] or 0
+        await db.execute(
+            "UPDATE users SET daily_streak = ?, streak_total = ?, last_daily_at = ? WHERE user_id = ?",
+            (days, max(total, days), (datetime.now() - timedelta(hours=24)).isoformat(), user_id)
+        )
+        await db.commit()
+        return True
 
 # === Топ игроков ===
 async def get_top_tokens(limit: int = 10):

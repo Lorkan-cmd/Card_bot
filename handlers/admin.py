@@ -13,6 +13,7 @@ from database.db import (
     get_cards_list, delete_card, update_card,
     add_tokens, spend_tokens, get_user_by_identifier, get_all_users_for_broadcast,
     toggle_user_ban, get_user_ban_status, set_premium, set_forced_card,
+    set_daily_streak, check_achievements, ACHIEVEMENTS,
     create_promo_code, get_all_promo_codes, count_promo_codes,
     delete_promo_code, generate_promo_code, PROMO_REWARD_TYPES
 )
@@ -44,6 +45,7 @@ ADMIN_SECTIONS = [
     ("🪙 Начислить токены", "tokens"),
     ("➖ Списать токены", "tokens_sub"),
     ("🎯 Карточка юзеру", "force_card"),
+    ("📅 Серия дней", "streak"),
     ("🔒 Блокировка", "block"),
     ("📢 Рассылка", "broadcast"),
 ]
@@ -55,6 +57,7 @@ SECTION_NAMES = {
     "tokens": "Начисление токенов",
     "tokens_sub": "Списание токенов",
     "force_card": "Выдача карточки",
+    "streak": "Серия дней",
     "block": "Блокировка",
     "broadcast": "Рассылка",
 }
@@ -87,6 +90,11 @@ class TokenSubState(StatesGroup):
 
 class ForceCardState(StatesGroup):
     identifier = State()
+
+
+class StreakState(StatesGroup):
+    identifier = State()
+    days = State()
 
 
 class MessageUserState(StatesGroup):
@@ -309,6 +317,12 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
         await callback.message.answer("❌ Выдача карточки отменена.")
         await callback.answer()
         return
+    if section == "streak":
+        await cb_streak_start(callback, state)
+        return
+    if section == "streak_user":
+        await cb_streak_user_from_profile(callback, state)
+        return
     if section == "message":
         await show_users_list(callback, 0)
         await callback.answer()
@@ -442,9 +456,10 @@ async def show_user_profile(callback: CallbackQuery, target_uid: int):
     builder.button(text="✉️ Написать", callback_data=f"admin:message_user:{uid}")
     builder.button(text="🪙 Токены", callback_data=f"admin:tokens_user:{uid}")
     builder.button(text="➖ Списать", callback_data=f"admin:tokens_sub_user:{uid}")
+    builder.button(text="📅 Серия", callback_data=f"admin:streak_user:{uid}")
     builder.button(text="⬅️ К списку", callback_data="admin:users")
     builder.button(text="⬅️ В меню", callback_data="admin:menu")
-    builder.adjust(3, 2, 1)
+    builder.adjust(3, 2, 2)
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     except Exception:
@@ -802,7 +817,7 @@ async def cb_admin_promo_reward(callback: CallbackQuery, state: FSMContext):
     elif reward_type.startswith('case_'):
         await callback.message.answer(f"📦 Введи количество кейсов для {reward_name}:")
     elif reward_type.startswith('premium_'):
-        await callback.message.answer(f"💎 Введи количество дней премиума (0 = навсегда):")
+        await callback.message.answer("💎 Введи количество дней премиума (0 = навсегда):")
     elif reward_type == 'random_card':
         await callback.message.answer("🎴 Введи максимальный индекс редкости (0=секретная, 7=обычная; новые редкости не входят):")
     await callback.answer()
@@ -1172,6 +1187,61 @@ async def cb_force_card_pick(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+# === Серия дней ===
+async def cb_streak_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(StreakState.identifier)
+    await callback.message.answer("📅 Введи @username или ID пользователя:")
+    await callback.answer()
+
+
+@router.message(StreakState.identifier, F.text)
+async def process_streak_identifier(message: Message, state: FSMContext):
+    user = await get_user_by_identifier(message.text.strip())
+    if not user:
+        await message.answer("❌ Пользователь не найден. Введи ещё раз или /cancel")
+        return
+    await state.update_data(target_user_id=user[0])
+    await state.set_state(StreakState.days)
+    await message.answer(
+        f"✅ {user[2]} (@{user[1] or user[0]})\n\n"
+        f"Введи серию дней (число, 0 = сбросить):"
+    )
+
+
+@router.message(StreakState.days, F.text.isdigit())
+async def process_streak_days(message: Message, state: FSMContext):
+    data = await state.get_data()
+    uid = data['target_user_id']
+    days = int(message.text.strip())
+    await state.clear()
+    ok = await set_daily_streak(uid, days)
+    if not ok:
+        await message.answer("❌ Не удалось установить серию (пользователь не найден).")
+        return
+    unlocked = await check_achievements(uid)
+    text = f"✅ Серия установлена: <b>{days}</b> дн. для #{uid}"
+    if unlocked:
+        names = ", ".join(ACHIEVEMENTS[k]['name'] for k in unlocked)
+        text += f"\n🏆 Достижения: {names}"
+    await message.answer(text, parse_mode="HTML")
+
+
+@router.message(StreakState.days)
+async def process_streak_days_invalid(message: Message):
+    await message.answer("❌ Введи только число.")
+
+
+async def cb_streak_user_from_profile(callback: CallbackQuery, state: FSMContext):
+    uid = int(callback.data.split(":")[2])
+    await state.update_data(target_user_id=uid)
+    await state.set_state(StreakState.days)
+    await callback.message.answer(
+        f"📅 <b>Серия дней для #{uid}</b>\n\nВведи число дней (0 = сбросить):",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
 # === Сообщение юзеру ===
 async def cb_message_user_start(callback: CallbackQuery, state: FSMContext):
     user_id = int(callback.data.split(":")[2])
@@ -1254,6 +1324,13 @@ async def token_sub_fallback(message: Message, state: FSMContext):
 async def force_card_fallback(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("❌ Выдача карточки отменена.")
+
+
+@router.message(StreakState.identifier)
+@router.message(StreakState.days)
+async def streak_fallback(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("❌ Установка серии отменена.")
 
 
 @router.message(MessageUserState.text)

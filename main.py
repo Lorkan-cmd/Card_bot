@@ -137,6 +137,7 @@ async def main():
 
     logger.info("=== Бот запущен и готов к работе ===")
     await dp.start_polling(bot)
+    
 
 
 if __name__ == "__main__":

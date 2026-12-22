@@ -2,7 +2,10 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from database.db import claim_daily, get_daily_info, check_achievements, ACHIEVEMENTS, complete_daily_task
+from database.db import (
+    claim_daily, get_daily_info, check_achievements, ACHIEVEMENTS, complete_daily_task,
+    get_daily_reward, DAILY_BASE_REWARD, DAILY_GROWTH
+)
 
 router = Router()
 
@@ -21,24 +24,31 @@ async def cmd_daily(message: Message):
 
 async def show_daily(target, uid: int):
     streak, remaining = await get_daily_info(uid)
+    cur = streak or 0
+    nxt = cur + 1
+    step = int(DAILY_BASE_REWARD * DAILY_GROWTH)
     text = "🎁 <b>Ежедневный бонус</b>\n\n"
-    text += f"🔥 Серия: <b>{streak}</b> дн.\n"
-    if 0 < streak <= 7:
-        text += f"💰 Следующая награда: <b>{[100, 150, 200, 250, 300, 400, 500][streak - 1]}</b> 🪙\n"
-    text += "\n📋 Награды по дням:\n"
-    rewards = [100, 150, 200, 250, 300, 400, 500]
-    for i, r in enumerate(rewards, 1):
-        mark = "✅" if i < streak else ("👉" if i == streak else "⬜")
-        text += f"  {mark} День {i}: {r} 🪙\n"
-
+    text += f"🔥 Серия: <b>{cur}</b> дн.\n"
+    text += f"💰 Награда за день {nxt}: <b>{get_daily_reward(nxt)}</b> 🪙\n"
+    text += f"📈 Каждый день +{step} 🪙 (серия не ограничена)\n"
+    text += "\n📋 Ближайшие дни:\n"
+    start = max(1, cur - 2)
+    for d in range(start, start + 7):
+        if d <= cur:
+            mark = "✅"
+        elif d == nxt:
+            mark = "👉"
+        else:
+            mark = "⬜"
+        text += f"  {mark} День {d}: {get_daily_reward(d)} 🪙\n"
+    if remaining is not None:
+        text += f"\n⏳ Доступно через: <b>{fmt_cd(remaining)}</b>"
+    text += "\n\n⚠️ Пропуск более 48 часов сбрасывает серию."
     builder = InlineKeyboardBuilder()
     if remaining is None:
         builder.button(text="🎁 Забрать награду", callback_data="daily:claim")
-    else:
-        text += f"\n⏳ Доступно через: <b>{fmt_cd(remaining)}</b>"
     builder.button(text="⬅️ В меню", callback_data="market:menu")
     builder.adjust(1)
-
     if isinstance(target, Message):
         await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     else:
