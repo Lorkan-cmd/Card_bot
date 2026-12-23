@@ -15,7 +15,8 @@ from database.db import (
     get_mage_boost, set_mage_boost, get_premium_level,
     get_random_card_by_rarity_with_bonus, multiply_tokens_by_premium,
     get_active_seasonal_events, get_card_by_id,
-    check_achievements, ACHIEVEMENTS
+    check_achievements, ACHIEVEMENTS,
+    get_forced_card, clear_forced_card
 )
 from config import RARITY_EMOJI, RARITY_NAMES, CARD_PRICES
 
@@ -59,10 +60,22 @@ async def handle_collect(message: Message):
         await set_mage_boost(uid, False)
     level = await get_premium_level(uid)
     seasonal_events = await get_active_seasonal_events()
+    forced_id = await get_forced_card(uid)
     cards = []
     seasonal_cards = []
     total_tokens = 0
-    for _ in range(draws):
+    for idx in range(draws):
+        if idx == 0 and forced_id:
+            await clear_forced_card(uid)
+            fcard = await get_card_by_id(forced_id)
+            if fcard:
+                cid, artist, artwork, image_url, rarity, _ = fcard
+                await add_card_to_user(uid, cid)
+                price = CARD_PRICES.get(rarity, 0)
+                price = await multiply_tokens_by_premium(uid, price)
+                total_tokens += price
+                cards.append((artwork, artist, image_url, rarity, price))
+                continue
         seasonal_dropped = False
         for event in seasonal_events:
             eid, ename, card_id, chance, starts, ends = event

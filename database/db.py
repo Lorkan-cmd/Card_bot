@@ -69,6 +69,7 @@ async def init_db():
     await migrate_gifts()
     await migrate_expedition()
     await migrate_premium()
+    await migrate_forced_card()
     await migrate_promo()
     await migrate_events()
     await migrate_sales_type()
@@ -1812,7 +1813,32 @@ async def get_premium_level(user_id: int) -> int:
             except Exception:
                 pass
         return level
+async def migrate_forced_card():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN forced_card_id INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
+        await db.commit()
 
+
+async def set_forced_card(user_id: int, card_id: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE users SET forced_card_id = ? WHERE user_id = ?", (card_id, user_id))
+        await db.commit()
+
+
+async def get_forced_card(user_id: int) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT forced_card_id FROM users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row and row[0] else 0
+
+
+async def clear_forced_card(user_id: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE users SET forced_card_id = 0 WHERE user_id = ?", (user_id,))
+        await db.commit()
 
 async def set_premium(user_id: int, level: int, days: int = None):
     if days is not None:

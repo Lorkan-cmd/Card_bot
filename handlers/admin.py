@@ -11,8 +11,8 @@ from database.db import (
     get_total_cards_count, get_total_issued_cards, get_unique_issued_cards,
     get_cards_by_rarity, get_users_list, get_user_profile_stats,
     get_cards_list, delete_card, update_card,
-    add_tokens, get_user_by_identifier, get_all_users_for_broadcast,
-    toggle_user_ban, get_user_ban_status, set_premium,
+    add_tokens, spend_tokens, get_user_by_identifier, get_all_users_for_broadcast,
+    toggle_user_ban, get_user_ban_status, set_premium, set_forced_card,
     create_promo_code, get_all_promo_codes, count_promo_codes,
     delete_promo_code, generate_promo_code, PROMO_REWARD_TYPES
 )
@@ -42,6 +42,8 @@ ADMIN_SECTIONS = [
     ("🎉 Ивенты", "events"),
     ("✉️ Сообщение юзеру", "message"),
     ("🪙 Начислить токены", "tokens"),
+    ("➖ Списать токены", "tokens_sub"),
+    ("🎯 Карточка юзеру", "force_card"),
     ("🔒 Блокировка", "block"),
     ("📢 Рассылка", "broadcast"),
 ]
@@ -51,6 +53,8 @@ SECTION_NAMES = {
     "message": "Личное сообщение",
     "events": "Ивенты",
     "tokens": "Начисление токенов",
+    "tokens_sub": "Списание токенов",
+    "force_card": "Выдача карточки",
     "block": "Блокировка",
     "broadcast": "Рассылка",
 }
@@ -74,6 +78,15 @@ class BroadcastState(StatesGroup):
 class TokenState(StatesGroup):
     identifier = State()
     amount = State()
+
+
+class TokenSubState(StatesGroup):
+    identifier = State()
+    amount = State()
+
+
+class ForceCardState(StatesGroup):
+    identifier = State()
 
 
 class MessageUserState(StatesGroup):
@@ -275,6 +288,27 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
     if section == "tokens_user":
         await cb_tokens_user_from_profile(callback, state)
         return
+    if section == "tokens_sub":
+        await cb_tokens_sub_start(callback, state)
+        return
+    if section == "tokens_sub_user":
+        await cb_tokens_sub_user_from_profile(callback, state)
+        return
+    if section == "force_card":
+        await cb_force_card_start(callback, state)
+        return
+    if section == "force_card_page":
+        await show_force_card_list(callback, int(parts[2]))
+        await callback.answer()
+        return
+    if section == "force_card_pick":
+        await cb_force_card_pick(callback, state)
+        return
+    if section == "force_card_cancel":
+        await state.clear()
+        await callback.message.answer("❌ Выдача карточки отменена.")
+        await callback.answer()
+        return
     if section == "message":
         await show_users_list(callback, 0)
         await callback.answer()
@@ -407,9 +441,10 @@ async def show_user_profile(callback: CallbackQuery, target_uid: int):
         builder.button(text="🔒 Заблокировать", callback_data=f"admin:block_user:{uid}")
     builder.button(text="✉️ Написать", callback_data=f"admin:message_user:{uid}")
     builder.button(text="🪙 Токены", callback_data=f"admin:tokens_user:{uid}")
+    builder.button(text="➖ Списать", callback_data=f"admin:tokens_sub_user:{uid}")
     builder.button(text="⬅️ К списку", callback_data="admin:users")
     builder.button(text="⬅️ В меню", callback_data="admin:menu")
-    builder.adjust(3, 1, 1)
+    builder.adjust(3, 2, 1)
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
     except Exception:
@@ -940,7 +975,7 @@ async def send_broadcast(message: Message, bot: Bot, content_type: str, **kwargs
     )
 
 
-# === Токены ===
+# === Начисление токенов ===
 async def cb_tokens_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TokenState.identifier)
     await callback.message.answer(
@@ -1004,6 +1039,135 @@ async def cb_tokens_user_from_profile(callback: CallbackQuery, state: FSMContext
         f"🪙 <b>Начисление токенов пользователю #{user_id}</b>\n\n"
         f"Введи количество токенов для начисления:",
         parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+# === Списание токенов ===
+async def cb_tokens_sub_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(TokenSubState.identifier)
+    await callback.message.answer(
+        "➖ <b>Списание токенов</b>\n\nВведи ID пользователя или его @username:",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+@router.message(TokenSubState.identifier, F.text)
+async def process_sub_identifier(message: Message, state: FSMContext):
+    user = await get_user_by_identifier(message.text.strip())
+    if not user:
+        await message.answer("❌ Пользователь не найден. Введи ещё раз или /cancel")
+        return
+    user_id, username, first_name, current_tokens = user
+    await state.update_data(target_user_id=user_id)
+    await state.set_state(TokenSubState.amount)
+    await message.answer(
+        f"✅ {first_name} (@{username or user_id})\n"
+        f"💰 Баланс: {current_tokens} 🪙\n\n"
+        f"Введи сумму для списания:"
+    )
+
+
+@router.message(TokenSubState.amount, F.text.isdigit())
+async def process_sub_amount(message: Message, state: FSMContext):
+    data = await state.get_data()
+    user_id = data['target_user_id']
+    amount = int(message.text.strip())
+    if amount <= 0:
+        await message.answer("❌ Сумма должна быть больше 0.")
+        return
+    ok = await spend_tokens(user_id, amount)
+    if not ok:
+        u = await get_user_by_identifier(str(user_id))
+        await message.answer(f"❌ Недостаточно токенов. Баланс: {u[3] if u else 0} 🪙.")
+        return
+    await state.clear()
+    u = await get_user_by_identifier(str(user_id))
+    await message.answer(
+        f"✅ Списано <b>{amount}</b> 🪙 у #{user_id}.\n"
+        f"Новый баланс: <b>{u[3] if u else 0}</b> 🪙",
+        parse_mode="HTML"
+    )
+
+
+@router.message(TokenSubState.amount)
+async def process_sub_amount_invalid(message: Message):
+    await message.answer("❌ Введи только число.")
+
+
+async def cb_tokens_sub_user_from_profile(callback: CallbackQuery, state: FSMContext):
+    user_id = int(callback.data.split(":")[2])
+    await state.update_data(target_user_id=user_id)
+    await state.set_state(TokenSubState.amount)
+    await callback.message.answer(
+        f"➖ <b>Списание токенов у #{user_id}</b>\n\nВведи сумму для списания:",
+        parse_mode="HTML"
+    )
+    await callback.answer()
+
+
+# === Выдача карточки юзеру ===
+async def cb_force_card_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(ForceCardState.identifier)
+    await callback.message.answer("🎯 Введи @username или ID пользователя, которому выдать карточку:")
+    await callback.answer()
+
+
+@router.message(ForceCardState.identifier, F.text)
+async def process_force_identifier(message: Message, state: FSMContext):
+    user = await get_user_by_identifier(message.text.strip())
+    if not user:
+        await message.answer("❌ Пользователь не найден. Введи ещё раз или /cancel")
+        return
+    await state.update_data(target_user_id=user[0])
+    await message.answer(f"✅ Пользователь: {user[2]} (@{user[1] or user[0]})\nТеперь выбери карточку:")
+    await show_force_card_list(message, 0)
+
+
+async def show_force_card_list(target, page: int):
+    limit = 10
+    cards = await get_cards_list(page * limit, limit)
+    total = await get_total_cards_count()
+    pages = max(1, (total + limit - 1) // limit)
+    text = f"🎯 <b>Выбери карточку для выдачи</b> (стр. {page + 1}/{pages})\n\n"
+    builder = InlineKeyboardBuilder()
+    if not cards:
+        text += "— карточек нет —\n"
+    for cid, artist, artwork, rarity in cards:
+        emoji = RARITY_EMOJI.get(rarity, '⚪')
+        text += f"{emoji} <b>#{cid}</b> {artwork} ({artist})\n"
+        builder.button(text=f"🎯 #{cid} {artwork[:18]}", callback_data=f"admin:force_card_pick:{cid}")
+    if pages > 1:
+        if page > 0:
+            builder.button(text="⬅️", callback_data=f"admin:force_card_page:{page - 1}")
+        builder.button(text=f"{page + 1}/{pages}", callback_data="noop")
+        if page < pages - 1:
+            builder.button(text="➡️", callback_data=f"admin:force_card_page:{page + 1}")
+    builder.button(text="❌ Отмена", callback_data="admin:force_card_cancel")
+    builder.adjust(1, 3, 1)
+    if isinstance(target, Message):
+        await target.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+    else:
+        await target.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+async def cb_force_card_pick(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    target = data.get('target_user_id')
+    if not target:
+        await callback.answer("❌ Действие истекло, начни заново", show_alert=True)
+        return
+    card_id = int(callback.data.split(":")[2])
+    card = await get_card_by_id(card_id)
+    if not card:
+        await callback.answer("❌ Карточка не найдена", show_alert=True)
+        return
+    await set_forced_card(target, card_id)
+    await state.clear()
+    await callback.message.answer(
+        f"✅ Карточка #{card_id} будет выдана пользователю #{target} "
+        f"при следующем /collect (без уведомления)."
     )
     await callback.answer()
 
@@ -1077,6 +1241,19 @@ async def broadcast_fallback(message: Message, state: FSMContext):
 async def token_fallback(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("❌ Начисление токенов отменено.")
+
+
+@router.message(TokenSubState.identifier)
+@router.message(TokenSubState.amount)
+async def token_sub_fallback(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("❌ Списание токенов отменено.")
+
+
+@router.message(ForceCardState.identifier)
+async def force_card_fallback(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("❌ Выдача карточки отменена.")
 
 
 @router.message(MessageUserState.text)
