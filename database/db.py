@@ -56,6 +56,10 @@ async def init_db():
             )
         """)
         await db.commit()
+        try:
+            await db.execute("ALTER TABLE ny_users ADD COLUMN throws_total INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
     await migrate_users_table()
     await migrate_market_columns()
     await migrate_set_columns()
@@ -1106,6 +1110,9 @@ async def finalize_auction(auction_id: int, bot=None):
             await db.execute("UPDATE auctions SET status = 'sold' WHERE auction_id = ?", (auction_id,))
             await db.commit()
             await unlock_achievement(winner_id, 'win_auction')
+            if final_bid > 10000 and await ny_available(seller_id):
+                if await ny_task_done(seller_id, 'ny_auction10k'):
+                    await ny_after_task(seller_id)
             if bot:
                 try:
                     await bot.send_message(
@@ -3012,3 +3019,157 @@ async def ny_throw_snowball(user_id: int, target_id: int) -> str:
     await ny_add_snow(user_id, 1)
     await ny_add_snow(target_id, 1)
     return 'ok'
+async def ny_get_items(user_id: int) -> dict:
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT item_key, count FROM ny_items WHERE user_id = ?", (user_id,)) as cur:
+            return {k: c for k, c in await cur.fetchall() if c > 0}
+
+
+async def ny_tasks_done_today(user_id: int) -> int:
+    today = get_msk_date()
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM ny_tasks WHERE user_id = ? AND task_date = ?", (user_id, today)
+        ) as cur:
+            return (await cur.fetchone())[0] or 0
+
+
+async def ny_reset_daily_tasks(user_id: int):
+    today = get_msk_date()
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("DELETE FROM ny_tasks WHERE user_id = ? AND task_date = ?", (user_id, today))
+        await db.commit()
+
+
+async def ny_after_task(user_id: int):
+    if await ny_tasks_done_today(user_id) >= 3:
+        await ny_task_done(user_id, 'ny_three_tasks')
+    await ny_check_garland(user_id)
+
+
+async def ny_check_streak_task(user_id: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT daily_streak FROM users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+    if row and (row[0] or 0) >= 3:
+        if await ny_task_done(user_id, 'ny_streak3'):
+            await ny_after_task(user_id)
+
+
+async def ny_inc_throws(user_id: int) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute(
+            "UPDATE ny_users SET throws_total = COALESCE(throws_total, 0) + 1 WHERE user_id = ?", (user_id,)
+        )
+        await db.commit()
+        async with db.execute("SELECT throws_total FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            return (await cur.fetchone())[0] or 0
+
+
+async def ny_upgrade_ball(user_id: int, key: str) -> str:
+    from config import NY_DUST_UPGRADE
+    chain = {'ball_common': 'ball_color', 'ball_color': 'ball_magic'}
+    if key not in chain:
+        return 'max'
+    if await ny_get_item(user_id, 'dust') < NY_DUST_UPGRADE:
+        return 'no_dust'
+    if not await ny_spend_item(user_id, key, 1):
+        return 'no_ball'
+    await ny_spend_item(user_id, 'dust', NY_DUST_UPGRADE)
+    await ny_add_item(user_id, chain[key], 1)
+    return 'ok'
+
+
+async def ny_buy(user_id: int, item: str, packs: int = 1) -> str:
+    from config import NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE, NY_SNOWBALL_RATE
+    if packs < 1:
+        packs = 1
+    if item == 'gloves':
+        if await ny_get_item(user_id, 'gloves') >= 1:
+            return 'have'
+        if not await ny_spend_snow(user_id, NY_GLOVES_PRICE):
+            return 'no_snow'
+        await ny_add_item(user_id, 'gloves', 1)
+    elif item == 'glintwein':
+        if not await ny_spend_snow(user_id, NY_GLINTWEIN_PRICE * packs):
+            return 'no_snow'
+        await ny_add_item(user_id, 'glintwein', packs)
+    elif item == 'snowball':
+        if not await ny_spend_snow(user_id, packs):
+            return 'no_snow'
+        await ny_add_item(user_id, 'snowball', NY_SNOWBALL_RATE * packs)
+    else:
+        return 'unknown'
+    if await ny_task_done(user_id, 'ny_buy_shop'):
+        await ny_after_task(user_id)
+    return 'ok'
+
+
+async def ny_use_glintwein(user_id: int) -> bool:
+    if not await ny_spend_item(user_id, 'glintwein', 1):
+        return False
+    await ny_reset_daily_tasks(user_id)
+    return True
+
+
+async def ny_gift_ball(sender_id: int, target_id: int, key: str) -> str:
+    if sender_id == target_id:
+        return 'self'
+    if not await ny_spend_item(sender_id, key, 1):
+        return 'no_ball'
+    await ny_add_item(target_id, key, 1)
+    if await ny_task_done(sender_id, 'ny_gift_ball'):
+        await ny_after_task(sender_id)
+    return 'ok'
+
+
+async def ny_get_ng_card(name: str):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT * FROM cards WHERE artwork_name = ? LIMIT 1", (name,)) as cur:
+            return await cur.fetchone()
+
+
+async def ny_open_case(user_id: int, key: str) -> dict:
+    from config import NY_CASES, NY_CASE_DROPS, NY_NG_WEIGHTS, NY_DUP_CONVERT, NY_ITEM_NAMES
+    cfg = NY_CASES.get(key)
+    if not cfg:
+        return {'ok': False, 'reason': 'no_case'}
+    if not await ny_spend_snow(user_id, cfg['price']):
+        return {'ok': False, 'reason': 'no_snow'}
+    lines = []
+    for drop in NY_CASE_DROPS.get(key, []):
+        if drop[0] == 'item':
+            _, item, a, b = drop
+            n = random.randint(a, b)
+            if n > 0:
+                await ny_add_item(user_id, item, n)
+                lines.append(f"{NY_ITEM_NAMES.get(item, item)} ×{n}")
+        elif drop[0] == 'chance':
+            _, item, prob, n = drop
+            if random.random() < prob:
+                await ny_add_item(user_id, item, n)
+                lines.append(f"{NY_ITEM_NAMES.get(item, item)} ×{n}")
+    card_line = None
+    new_card = None
+    if random.random() * 100 < cfg['ng_chance']:
+        weights = NY_NG_WEIGHTS.get(key, [])
+        if weights:
+            chosen = random.choices([w[0] for w in weights], weights=[w[1] for w in weights], k=1)[0]
+            card = await ny_get_ng_card(chosen)
+            if not card:
+                card_line = f"🎴 {chosen} — карточка ещё не создана админом"
+            else:
+                cid = card[0]
+                if await get_user_card_count(user_id, cid) > 0:
+                    refund = NY_DUP_CONVERT.get(chosen, 0)
+                    await ny_add_snow(user_id, refund)
+                    card_line = f"🎴 {chosen} (дубликат → +{refund} ❄)"
+                else:
+                    await add_card_to_user(user_id, cid)
+                    new_card = card
+                    card_line = f"🎴 <b>Новая карточка: {chosen}!</b>"
+                    if await ny_task_done(user_id, 'ny_first_ng'):
+                        await ny_after_task(user_id)
+                    await ny_check_star(user_id)
+    return {'ok': True, 'lines': lines, 'card': card_line, 'new_card': new_card}

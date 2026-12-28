@@ -11,7 +11,7 @@ from handlers import (
     start, collect, admin, collection, stats, market, trade, auction, daily,
     leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
     profile, expedition, premium, premium_shop, promo, events, tournament,
-    lottery, support
+    lottery, support, newyear
 )
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -129,6 +129,7 @@ async def main():
     dp.include_router(events.router)
     dp.include_router(tournament.router)
     dp.include_router(lottery.router)
+    dp.include_router(newyear.router)
     logger.info("Все роутеры подключены")
 
     asyncio.create_task(auction_checker(bot))

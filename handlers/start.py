@@ -3,13 +3,14 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from config import ADMIN_IDS
+from database.db import ny_available
 from database.db import add_user, get_user, process_referral, get_market_state
 
 logger = logging.getLogger(__name__)
 router = Router()
 
 
-def main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
+def main_keyboard(user_id: int, ny_on: bool = False) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="🎴 Арт"), KeyboardButton(text="📚 Коллекция")],
         [KeyboardButton(text="🏪 Рынок"), KeyboardButton(text="🎒 Инвентарь")],
@@ -19,6 +20,8 @@ def main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
         [KeyboardButton(text="🎟️ Промокод"), KeyboardButton(text="💰 Баланс")],
         [KeyboardButton(text="🆘 Поддержка")],
     ]
+    if ny_on:
+        rows.append([KeyboardButton(text="🎄 Новый год")])
     if user_id in ADMIN_IDS:
         rows.append([KeyboardButton(text="🛠 Админ")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -83,14 +86,16 @@ async def cmd_start(message: Message):
     else:
         logger.info(f"👤 Пользователь {user_id} уже есть в БД")
         text = f"👋 С возвращением, {first_name}!\nКнопки меню внизу 👇"
-    await message.answer(text, reply_markup=main_keyboard(user_id), parse_mode="HTML")
+    ny_on = await ny_available(user_id)
+    await message.answer(text, reply_markup=main_keyboard(user_id, ny_on), parse_mode="HTML")
     logger.info(f"📤 Ответ отправлен пользователю {user_id}")
 
 
 @router.message(Command("menu"))
 async def cmd_menu(message: Message):
     logger.info(f"📥 Получен /menu от user_id={message.from_user.id}")
-    await message.answer("📋 Меню:", reply_markup=main_keyboard(message.from_user.id))
+    ny_on = await ny_available(message.from_user.id)
+    await message.answer("📋 Меню:", reply_markup=main_keyboard(message.from_user.id, ny_on))
 
 
 @router.message(F.text.lower().in_(["инвентарь", "🎒 инвентарь"]))

@@ -116,6 +116,14 @@ async def handle_collect(message: Message):
     user_count = await get_user_cards_count(uid)
     total_count = await get_total_cards_count()
     all_cards = cards + seasonal_cards
+    from database.db import ny_available, ny_task_done, ny_after_task
+    if await ny_available(uid):
+        got = {c[3] for c in all_cards}
+        if got - {'common', 'uncommon'}:
+            await ny_task_done(uid, 'ny_rare_card')
+        if got & {'mythical', 'divine', 'secret', 'astral', 'absolute', 'forbidden'}:
+            await ny_task_done(uid, 'ny_card_myth')
+        await ny_after_task(uid)
     if len(all_cards) == 1:
         artwork, artist, image_url, rarity, price = all_cards[0][:5]
         rd = f"{RARITY_EMOJI.get(rarity, '⚪')} {RARITY_NAMES.get(rarity, rarity)}"

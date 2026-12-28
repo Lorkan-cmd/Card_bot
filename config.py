@@ -143,6 +143,7 @@ NY_ITEM_NAMES = {
     'dust': '💫 Магическая пыль',
     'gloves': '🧤 Перчатки',
     'snowball': '🌨 Снежок',
+    'glintwein': '🍷 Глинтвейн',
 }
 
 NY_NG_NAMES = ['Снежная', 'Пряничная', 'Волшебная', 'Полярная', 'Аврора', 'Дед Мороз']
@@ -155,6 +156,12 @@ NY_CASES = {
     'ginger': {'name': '🍪 Пряничный кейс', 'price': 100, 'ng_chance': 15},
     'ice': {'name': '🧊 Ледяной кейс', 'price': 300, 'ng_chance': 30},
     'magic': {'name': '✨ Волшебный кейс', 'price': 900, 'ng_chance': 55},
+}
+NY_CASE_DROPS = {
+    'ginger': [('item', 'snowball', 4, 8), ('chance', 'glintwein', 0.10, 1), ('chance', 'dust', 0.20, 1)],
+    'ice': [('item', 'snowball', 8, 14), ('chance', 'glintwein', 0.15, 1), ('chance', 'dust', 0.25, 2)],
+    'magic': [('item', 'snowball', 12, 20), ('chance', 'glintwein', 0.20, 1), ('chance', 'dust', 0.30, 3),
+              ('chance', 'ball_color', 0.10, 1)],
 }
 NY_DUP_CONVERT = {
     'Снежная': 20, 'Пряничная': 50, 'Волшебная': 120,
