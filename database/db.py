@@ -75,6 +75,7 @@ async def init_db():
     await migrate_sales_type()
     await migrate_tournaments()
     await migrate_lotteries()
+    await migrate_ny()
 
 
 # === Миграции ===
@@ -2576,3 +2577,438 @@ async def get_finished_lotteries_to_finalize():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("SELECT id FROM lotteries WHERE status = 'active' AND draw_at <= ?", (now,)) as cur:
             return [r[0] for r in await cur.fetchall()]
+# === Новогодний ивент ===
+async def migrate_ny():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_users (
+                user_id INTEGER PRIMARY KEY,
+                snowflakes INTEGER DEFAULT 0,
+                tasks_total INTEGER DEFAULT 0,
+                throws_date TEXT DEFAULT '',
+                throws_today INTEGER DEFAULT 0,
+                last_task_reset TEXT DEFAULT ''
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_items (
+                user_id INTEGER NOT NULL,
+                item_key TEXT NOT NULL,
+                count INTEGER DEFAULT 0,
+                PRIMARY KEY (user_id, item_key)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_trees (
+                user_id INTEGER PRIMARY KEY,
+                slots TEXT DEFAULT '[]',
+                garland INTEGER DEFAULT 0,
+                star INTEGER DEFAULT 0,
+                rate INTEGER DEFAULT 1,
+                pending INTEGER DEFAULT 0,
+                updated_at TEXT DEFAULT ''
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_tasks (
+                user_id INTEGER NOT NULL,
+                task_key TEXT NOT NULL,
+                task_date TEXT NOT NULL,
+                PRIMARY KEY (user_id, task_key, task_date)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_snow_targets (
+                thrower_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                throw_date TEXT NOT NULL,
+                count INTEGER DEFAULT 0,
+                PRIMARY KEY (thrower_id, target_id, throw_date)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ny_event (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                status TEXT DEFAULT 'off'
+            )
+        """)
+        await db.execute("INSERT OR IGNORE INTO ny_event (id, status) VALUES (1, 'off')")
+        await db.commit()
+
+
+async def ny_status() -> str:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT status FROM ny_event WHERE id = 1") as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 'off'
+
+
+async def ny_set_status(new_status: str):
+    if new_status not in ('off', 'test', 'paused', 'live'):
+        return
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE ny_event SET status = ? WHERE id = 1", (new_status,))
+        if new_status in ('live', 'test'):
+            await db.execute(
+                "UPDATE ny_trees SET updated_at = ?", (datetime.now().isoformat(),)
+            )
+        await db.commit()
+
+
+async def ny_available(user_id: int) -> bool:
+    from config import ADMIN_IDS
+    st = await ny_status()
+    if st == 'live':
+        return True
+    if st == 'test':
+        return user_id in ADMIN_IDS
+    return False
+
+
+async def ny_ensure(user_id: int):
+    from config import NY_TREE_SLOTS, NY_TREE_BASE_RATE
+    import json
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("INSERT OR IGNORE INTO ny_users (user_id) VALUES (?)", (user_id,))
+        await db.execute(
+            "INSERT OR IGNORE INTO ny_trees (user_id, slots, rate, updated_at) VALUES (?, ?, ?, ?)",
+            (user_id, json.dumps([None] * NY_TREE_SLOTS), NY_TREE_BASE_RATE, datetime.now().isoformat())
+        )
+        await db.commit()
+
+
+async def ny_get_snow(user_id: int) -> int:
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT snowflakes FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            return (await cur.fetchone())[0] or 0
+
+
+async def ny_add_snow(user_id: int, n: int):
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE ny_users SET snowflakes = snowflakes + ? WHERE user_id = ?", (n, user_id))
+        await db.commit()
+
+
+async def ny_spend_snow(user_id: int, n: int) -> bool:
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT snowflakes FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        if not row or row[0] < n:
+            return False
+        await db.execute("UPDATE ny_users SET snowflakes = snowflakes - ? WHERE user_id = ?", (n, user_id))
+        await db.commit()
+        return True
+
+
+async def ny_get_item(user_id: int, key: str) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT count FROM ny_items WHERE user_id = ? AND item_key = ?", (user_id, key)
+        ) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 0
+
+
+async def ny_add_item(user_id: int, key: str, n: int):
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute(
+            "INSERT INTO ny_items (user_id, item_key, count) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, item_key) DO UPDATE SET count = count + ?",
+            (user_id, key, n, n)
+        )
+        await db.commit()
+
+
+async def ny_spend_item(user_id: int, key: str, n: int) -> bool:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT count FROM ny_items WHERE user_id = ? AND item_key = ?", (user_id, key)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row or row[0] < n:
+            return False
+        await db.execute(
+            "UPDATE ny_items SET count = count - ? WHERE user_id = ? AND item_key = ?", (n, user_id, key)
+        )
+        await db.commit()
+        return True
+
+
+def _ny_rate(slots, garland, star) -> int:
+    from config import NY_TREE_BASE_RATE, NY_BALL_RATE, NY_GARLAND_RATE, NY_STAR_RATE
+    rate = NY_TREE_BASE_RATE
+    for s in slots:
+        if s:
+            rate += NY_BALL_RATE.get(s, 0)
+    if garland:
+        rate += NY_GARLAND_RATE
+    if star:
+        rate += NY_STAR_RATE
+    return rate
+
+
+async def _ny_accrue(db, user_id: int):
+    from config import NY_TREE_CAP_HOURS
+    st = await ny_status()
+    if st in ('off', 'paused'):
+        return
+    async with db.execute(
+        "SELECT slots, garland, star, rate, pending, updated_at FROM ny_trees WHERE user_id = ?", (user_id,)
+    ) as cur:
+        row = await cur.fetchone()
+    if not row:
+        return
+    slots, garland, star, rate, pending, updated_at = row
+    now = datetime.now()
+    if updated_at:
+        hours = (now - datetime.fromisoformat(updated_at)).total_seconds() / 3600.0
+    else:
+        hours = 0.0
+    gained = int(rate * hours)
+    pending = min((pending or 0) + gained, rate * NY_TREE_CAP_HOURS)
+    await db.execute(
+        "UPDATE ny_trees SET pending = ?, updated_at = ? WHERE user_id = ?",
+        (pending, now.isoformat(), user_id)
+    )
+    await db.commit()
+
+
+async def ny_tree_view(user_id: int) -> dict:
+    import json
+    from config import NY_TREE_SLOTS
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await _ny_accrue(db, user_id)
+        async with db.execute(
+            "SELECT slots, garland, star, rate, pending FROM ny_trees WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+    slots = json.loads(row[0]) if row[0] else [None] * NY_TREE_SLOTS
+    return {
+        'slots': slots, 'garland': bool(row[1]), 'star': bool(row[2]),
+        'rate': row[3], 'pending': row[4]
+    }
+
+
+async def ny_tree_collect(user_id: int) -> int:
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await _ny_accrue(db, user_id)
+        async with db.execute("SELECT pending FROM ny_trees WHERE user_id = ?", (user_id,)) as cur:
+            amount = (await cur.fetchone())[0] or 0
+        if amount > 0:
+            await db.execute("UPDATE ny_trees SET pending = 0 WHERE user_id = ?", (user_id,))
+            await db.execute("UPDATE ny_users SET snowflakes = snowflakes + ? WHERE user_id = ?", (amount, user_id))
+            await db.commit()
+        return amount
+
+
+async def ny_tree_hang(user_id: int, idx: int, key: str) -> str:
+    import json
+    from config import NY_TREE_SLOTS
+    if not await ny_spend_item(user_id, key, 1):
+        return 'no_item'
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await _ny_accrue(db, user_id)
+        async with db.execute("SELECT slots, garland, star FROM ny_trees WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        slots = json.loads(row[0]) if row[0] else [None] * NY_TREE_SLOTS
+        if idx < 0 or idx >= NY_TREE_SLOTS:
+            await db.execute(
+                "UPDATE ny_items SET count = count + 1 WHERE user_id = ? AND item_key = ?", (user_id, key)
+            )
+            await db.commit()
+            return 'bad_slot'
+        old = slots[idx]
+        slots[idx] = key
+        if old:
+            await db.execute(
+                "INSERT INTO ny_items (user_id, item_key, count) VALUES (?, ?, 1) "
+                "ON CONFLICT(user_id, item_key) DO UPDATE SET count = count + 1",
+                (user_id, old)
+            )
+        rate = _ny_rate(slots, row[1], row[2])
+        await db.execute(
+            "UPDATE ny_trees SET slots = ?, rate = ? WHERE user_id = ?",
+            (json.dumps(slots), rate, user_id)
+        )
+        await db.commit()
+    return 'ok'
+
+
+async def ny_tree_take(user_id: int, idx: int) -> str:
+    import json
+    from config import NY_TREE_SLOTS
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await _ny_accrue(db, user_id)
+        async with db.execute("SELECT slots, garland, star FROM ny_trees WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        slots = json.loads(row[0]) if row[0] else [None] * NY_TREE_SLOTS
+        if idx < 0 or idx >= NY_TREE_SLOTS or not slots[idx]:
+            return 'empty'
+        key = slots[idx]
+        slots[idx] = None
+        await db.execute(
+            "INSERT INTO ny_items (user_id, item_key, count) VALUES (?, ?, 1) "
+            "ON CONFLICT(user_id, item_key) DO UPDATE SET count = count + 1",
+            (user_id, key)
+        )
+        rate = _ny_rate(slots, row[1], row[2])
+        await db.execute(
+            "UPDATE ny_trees SET slots = ?, rate = ? WHERE user_id = ?",
+            (json.dumps(slots), rate, user_id)
+        )
+        await db.commit()
+    return 'ok'
+
+
+async def ny_set_deco(user_id: int, deco: str) -> bool:
+    import json
+    from config import NY_TREE_SLOTS
+    col = 'garland' if deco == 'garland' else 'star'
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await _ny_accrue(db, user_id)
+        async with db.execute(f"SELECT {col}, slots, garland, star FROM ny_trees WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        if not row or row[0]:
+            return False
+        slots = json.loads(row[1]) if row[1] else [None] * NY_TREE_SLOTS
+        g, s = row[2], row[3]
+        if col == 'garland':
+            g = 1
+        else:
+            s = 1
+        rate = _ny_rate(slots, g, s)
+        await db.execute(
+            f"UPDATE ny_trees SET {col} = 1, rate = ? WHERE user_id = ?", (rate, user_id)
+        )
+        await db.commit()
+        return True
+
+
+async def ny_check_garland(user_id: int) -> bool:
+    from config import NY_GARLAND_TASKS
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT tasks_total FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            total = (await cur.fetchone())[0] or 0
+        if total < NY_GARLAND_TASKS:
+            return False
+    return await ny_set_deco(user_id, 'garland')
+
+
+async def ny_check_star(user_id: int) -> bool:
+    from config import NY_NG_NAMES
+    placeholders = ",".join("?" * len(NY_NG_NAMES))
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(f"""
+            SELECT COUNT(DISTINCT c.artwork_name)
+            FROM user_cards uc JOIN cards c ON uc.card_id = c.card_id
+            WHERE uc.user_id = ? AND c.artwork_name IN ({placeholders})
+        """, [user_id] + NY_NG_NAMES) as cur:
+            have = (await cur.fetchone())[0]
+        if have < len(NY_NG_NAMES):
+            return False
+    return await ny_set_deco(user_id, 'star')
+
+
+async def _ny_reward(user_id: int, reward: dict):
+    if reward.get('snow'):
+        await ny_add_snow(user_id, reward['snow'])
+    for key, n in (reward.get('items') or {}).items():
+        await ny_add_item(user_id, key, n)
+
+
+async def ny_task_done(user_id: int, key: str) -> bool:
+    from config import NY_DAILY_TASKS, NY_ONCE_TASKS
+    today = get_msk_date()
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT last_task_reset FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        if not row or row[0] != today:
+            await db.execute(
+                "UPDATE ny_users SET last_task_reset = ? WHERE user_id = ?", (today, user_id)
+            )
+            await db.execute(
+                "DELETE FROM ny_tasks WHERE user_id = ? AND task_date != 'ONCE'", (user_id,)
+            )
+            await db.commit()
+        date = 'ONCE' if key in NY_ONCE_TASKS else today
+        async with db.execute(
+            "SELECT 1 FROM ny_tasks WHERE user_id = ? AND task_key = ? AND task_date = ?",
+            (user_id, key, date)
+        ) as cur:
+            if await cur.fetchone():
+                return False
+        await db.execute(
+            "INSERT INTO ny_tasks (user_id, task_key, task_date) VALUES (?, ?, ?)", (user_id, key, date)
+        )
+        await db.execute("UPDATE ny_users SET tasks_total = tasks_total + 1 WHERE user_id = ?", (user_id,))
+        await db.commit()
+    reward = (NY_DAILY_TASKS.get(key) or NY_ONCE_TASKS.get(key) or {}).get('reward', {})
+    await _ny_reward(user_id, reward)
+    return True
+
+
+async def ny_tasks_status(user_id: int) -> dict:
+    from config import NY_DAILY_TASKS, NY_ONCE_TASKS
+    today = get_msk_date()
+    await ny_ensure(user_id)
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT task_key, task_date FROM ny_tasks WHERE user_id = ?", (user_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+    done_daily = {k for k, d in rows if d == today}
+    done_once = {k for k, d in rows if d == 'ONCE'}
+    return {
+        'daily': {k: (k in done_daily) for k in NY_DAILY_TASKS},
+        'once': {k: (k in done_once) for k in NY_ONCE_TASKS},
+    }
+
+
+async def ny_throw_snowball(user_id: int, target_id: int) -> str:
+    from config import NY_THROW_PER_TARGET, NY_THROW_PER_DAY
+    if user_id == target_id:
+        return 'self'
+    await ny_ensure(user_id)
+    if await ny_get_item(user_id, 'gloves') < 1:
+        return 'no_gloves'
+    if await ny_get_item(user_id, 'snowball') < 1:
+        return 'no_snowball'
+    today = get_msk_date()
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT throws_date, throws_today FROM ny_users WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        throws_date, throws_today = row
+        if throws_date != today:
+            throws_date, throws_today = today, 0
+        if throws_today >= NY_THROW_PER_DAY:
+            return 'day_limit'
+        async with db.execute(
+            "SELECT count FROM ny_snow_targets WHERE thrower_id = ? AND target_id = ? AND throw_date = ?",
+            (user_id, target_id, today)
+        ) as cur:
+            trow = await cur.fetchone()
+        if trow and trow[0] >= NY_THROW_PER_TARGET:
+            return 'target_limit'
+        await db.execute(
+            "INSERT INTO ny_snow_targets (thrower_id, target_id, throw_date, count) VALUES (?, ?, ?, 1) "
+            "ON CONFLICT(thrower_id, target_id, throw_date) DO UPDATE SET count = count + 1",
+            (user_id, target_id, today)
+        )
+        await db.execute(
+            "UPDATE ny_users SET throws_date = ?, throws_today = ? WHERE user_id = ?",
+            (throws_date, throws_today + 1, user_id)
+        )
+        await db.commit()
+    await ny_spend_item(user_id, 'snowball', 1)
+    await ny_add_snow(user_id, 1)
+    await ny_add_snow(target_id, 1)
+    return 'ok'

@@ -74,7 +74,8 @@ SETS = {
         'rarities': ['epic', 'legendary', 'mythical', 'divine', 'secret'], 'bonus': {'divine': 2, 'secret': 2}
     },
 }
-# Прежние цены для премиума любого уровня (1-3)
+
+# Прежние цены на наборы для премиума любого уровня (1-3)
 SETS_PREMIUM_PRICES = {
     'budget': 40,
     'standard': 100,
@@ -123,3 +124,66 @@ PREMIUM_PRICES_STARS = {
     3: 29,
 }
 PREMIUM_DURATION_DAYS = 30
+
+# === Новогодний ивент ===
+NY_START = "2026-12-30T00:00:00"
+NY_END = "2027-01-15T23:59:59"
+
+NY_TREE_SLOTS = 8
+NY_TREE_BASE_RATE = 1          # снежинок/час на пустой ёлке
+NY_TREE_CAP_HOURS = 24         # буфер копится максимум за 24 часа
+NY_BALL_RATE = {'ball_common': 1, 'ball_color': 3, 'ball_magic': 6}
+NY_GARLAND_RATE = 5
+NY_STAR_RATE = 10
+
+NY_ITEM_NAMES = {
+    'ball_common': '🔴 Обычный шар',
+    'ball_color': '🟣 Красочный шар',
+    'ball_magic': '✨ Волшебный шар',
+    'dust': '💫 Магическая пыль',
+    'gloves': '🧤 Перчатки',
+    'snowball': '🌨 Снежок',
+}
+
+NY_NG_NAMES = ['Снежная', 'Пряничная', 'Волшебная', 'Полярная', 'Аврора', 'Дед Мороз']
+NY_NG_WEIGHTS = {
+    'ginger': [('Снежная', 70), ('Пряничная', 25), ('Волшебная', 5)],
+    'ice': [('Снежная', 50), ('Пряничная', 30), ('Волшебная', 15), ('Полярная', 5)],
+    'magic': [('Снежная', 35), ('Пряничная', 30), ('Волшебная', 25), ('Полярная', 10)],
+}
+NY_CASES = {
+    'ginger': {'name': '🍪 Пряничный кейс', 'price': 100, 'ng_chance': 15},
+    'ice': {'name': '🧊 Ледяной кейс', 'price': 300, 'ng_chance': 30},
+    'magic': {'name': '✨ Волшебный кейс', 'price': 900, 'ng_chance': 55},
+}
+NY_DUP_CONVERT = {
+    'Снежная': 20, 'Пряничная': 50, 'Волшебная': 120,
+    'Полярная': 300, 'Аврора': 600, 'Дед Мороз': 1000,
+}
+
+NY_GLINTWEIN_PRICE = 25
+NY_GLOVES_PRICE = 60
+NY_SNOWBALL_RATE = 3           # 1 снежинка = 3 снежка
+NY_THROW_PER_TARGET = 3
+NY_THROW_PER_DAY = 30
+NY_DUST_UPGRADE = 3            # пыли на апгрейд шара
+
+NY_GARLAND_TASKS = 25
+
+NY_DAILY_TASKS = {
+    'ny_collect_tree': {'name': '🎄 Собрать снежинки с ёлки', 'reward': {'snow': 10}},
+    'ny_three_tasks': {'name': '🎯 Выполнить 3 НГ-задания', 'reward': {'snow': 25}},
+    'ny_rare_card': {'name': '🎴 Карточка реже Необычной из /collect', 'reward': {'items': {'ball_common': 1}}},
+    'ny_throw1': {'name': '🌨 Бросить снежок в друга', 'reward': {'snow': 5}},
+    'ny_buy_shop': {'name': '🛒 Купить в НГ-лавке', 'reward': {'snow': 10}},
+    'ny_streak3': {'name': '🔥 Серия 3+ дня', 'reward': {'items': {'ball_color': 1}}},
+    'ny_throw10': {'name': '🌨 Бросить 10 снежков', 'reward': {'items': {'ball_color': 1}}},
+}
+NY_ONCE_TASKS = {
+    'ny_hang_first': {'name': '🎄 Повесить первый шар', 'reward': {'items': {'ball_common': 1}}},
+    'ny_gift_ball': {'name': '🎁 Подарить шар другу', 'reward': {'items': {'ball_color': 1}}},
+    'ny_card_myth': {'name': '🎴 Карточка реже Сказочной', 'reward': {'items': {'ball_magic': 1}}},
+    'ny_auction10k': {'name': '🏆 Продать на аукционе дороже 10000', 'reward': {'items': {'ball_magic': 1}}},
+    'ny_throw50': {'name': '🌨 Бросить 50 снежков', 'reward': {'items': {'ball_magic': 1}}},
+    'ny_first_ng': {'name': '🎴 Первая NG-карточка', 'reward': {'snow': 100}},
+}

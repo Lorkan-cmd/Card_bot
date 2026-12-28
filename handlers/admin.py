@@ -22,7 +22,7 @@ from handlers.events import (
     cb_seasonal_create, cb_seasonal_toggle, cb_seasonal_delete,
     cb_sale_create, cb_sale_stop, cb_sale_delete
 )
-
+from handlers.newyear import show_ny_admin, cb_ny_set
 router = Router()
 
 VALID_RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'divine', 'secret',
@@ -41,6 +41,7 @@ ADMIN_SECTIONS = [
     ("🎟️ Промокоды", "promo"),
     ("🎴 Карточки", "cards"),
     ("🎉 Ивенты", "events"),
+    ("🎄 НГ-ивент", "ny"),
     ("✉️ Сообщение юзеру", "message"),
     ("🪙 Начислить токены", "tokens"),
     ("➖ Списать токены", "tokens_sub"),
@@ -336,6 +337,21 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
         return
     if section == "block_user":
         await cb_toggle_ban(callback)
+        return
+    if section == "ny":
+        await show_ny_admin(callback)
+        return
+    if section == "ny_test":
+        await cb_ny_set(callback, 'test')
+        return
+    if section == "ny_pause":
+        await cb_ny_set(callback, 'paused')
+        return
+    if section == "ny_live":
+        await cb_ny_set(callback, 'live')
+        return
+    if section == "ny_off":
+        await cb_ny_set(callback, 'off')
         return
     name = SECTION_NAMES.get(section, section)
     await callback.answer(f"🚧 «{name}» — в разработке", show_alert=True)
