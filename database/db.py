@@ -56,10 +56,6 @@ async def init_db():
             )
         """)
         await db.commit()
-        try:
-            await db.execute("ALTER TABLE ny_users ADD COLUMN throws_total INTEGER DEFAULT 0")
-        except aiosqlite.OperationalError:
-            pass
     await migrate_users_table()
     await migrate_market_columns()
     await migrate_set_columns()
@@ -289,6 +285,15 @@ async def migrate_premium():
         await db.commit()
 
 
+async def migrate_forced_card():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN forced_card_id INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
+        await db.commit()
+
+
 # === Пользователи ===
 async def add_user(user_id: int, username: str, first_name: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -326,27 +331,40 @@ async def add_card(artist_name: str, artwork_name: str, image_url: str, rarity: 
 
 
 async def get_random_card():
+    from config import NY_NG_NAMES
+    ph = ",".join("?" * len(NY_NG_NAMES))
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        async with db.execute("SELECT * FROM cards ORDER BY RANDOM() LIMIT 1") as cursor:
+        async with db.execute(
+            f"SELECT * FROM cards WHERE artwork_name NOT IN ({ph}) ORDER BY RANDOM() LIMIT 1",
+            NY_NG_NAMES
+        ) as cursor:
             return await cursor.fetchone()
 
 
 async def get_random_card_by_rarity():
+    from config import NY_NG_NAMES
+    ph = ",".join("?" * len(NY_NG_NAMES))
     async with aiosqlite.connect(DATABASE_PATH) as db:
         rarities = [r for r in RARITY_CHANCES if r not in COLLECT_ONLY_RARITIES]
         weights = [RARITY_CHANCES[r] for r in rarities]
         chosen_rarity = random.choices(rarities, weights=weights, k=1)[0]
         async with db.execute(
-            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen_rarity,)
+            f"SELECT * FROM cards WHERE rarity = ? AND artwork_name NOT IN ({ph}) ORDER BY RANDOM() LIMIT 1",
+            [chosen_rarity] + NY_NG_NAMES
         ) as cursor:
             card = await cursor.fetchone()
         if not card:
-            async with db.execute("SELECT * FROM cards ORDER BY RANDOM() LIMIT 1") as cursor:
+            async with db.execute(
+                f"SELECT * FROM cards WHERE artwork_name NOT IN ({ph}) ORDER BY RANDOM() LIMIT 1",
+                NY_NG_NAMES
+            ) as cursor:
                 card = await cursor.fetchone()
         return card
 
 
 async def get_random_card_by_rarity_with_bonus(premium_level: int = 0):
+    from config import NY_NG_NAMES
+    ph = ",".join("?" * len(NY_NG_NAMES))
     weights = dict(RARITY_CHANCES)
     if premium_level > 0:
         weights = await apply_rarity_bonus(weights, premium_level)
@@ -355,11 +373,15 @@ async def get_random_card_by_rarity_with_bonus(premium_level: int = 0):
     chosen_rarity = random.choices(rarities, weights=w, k=1)[0]
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
-            "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen_rarity,)
+            f"SELECT * FROM cards WHERE rarity = ? AND artwork_name NOT IN ({ph}) ORDER BY RANDOM() LIMIT 1",
+            [chosen_rarity] + NY_NG_NAMES
         ) as cursor:
             card = await cursor.fetchone()
         if not card:
-            async with db.execute("SELECT * FROM cards ORDER BY RANDOM() LIMIT 1") as cursor:
+            async with db.execute(
+                f"SELECT * FROM cards WHERE artwork_name NOT IN ({ph}) ORDER BY RANDOM() LIMIT 1",
+                NY_NG_NAMES
+            ) as cursor:
                 card = await cursor.fetchone()
         return card
 
@@ -706,7 +728,8 @@ async def spend_set(user_id: int, key: str) -> bool:
 
 
 async def draw_set(key: str):
-    from config import SETS
+    from config import SETS, NY_NG_NAMES
+    ng_ph = ",".join("?" * len(NY_NG_NAMES))
     cfg = SETS[key]
     allowed = cfg['rarities']
     bonus = cfg['bonus']
@@ -714,8 +737,8 @@ async def draw_set(key: str):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         placeholders = ",".join("?" * len(allowed))
         async with db.execute(
-            f"SELECT rarity, COUNT(*) FROM cards WHERE rarity IN ({placeholders}) GROUP BY rarity",
-            allowed
+            f"SELECT rarity, COUNT(*) FROM cards WHERE rarity IN ({placeholders}) AND artwork_name NOT IN ({ng_ph}) GROUP BY rarity",
+            allowed + NY_NG_NAMES
         ) as cur:
             counts = dict(await cur.fetchall())
         weights = [
@@ -728,7 +751,8 @@ async def draw_set(key: str):
         for _ in range(count):
             chosen = random.choices(allowed, weights=weights, k=1)[0]
             async with db.execute(
-                "SELECT * FROM cards WHERE rarity = ? ORDER BY RANDOM() LIMIT 1", (chosen,)
+                f"SELECT * FROM cards WHERE rarity = ? AND artwork_name NOT IN ({ng_ph}) ORDER BY RANDOM() LIMIT 1",
+                [chosen] + NY_NG_NAMES
             ) as cur:
                 card = await cur.fetchone()
             if card:
@@ -1332,7 +1356,6 @@ async def get_user_by_username(username: str):
 
 # === Ежедневный бонус ===
 DAILY_REWARDS = [100, 150, 200, 250, 300, 400, 500]  # legacy, не используется
-
 DAILY_BASE_REWARD = 100
 DAILY_GROWTH = 0.10
 
@@ -1396,6 +1419,7 @@ async def get_daily_info(user_id: int):
                 return (streak, remaining)
         return (streak, None)
 
+
 async def set_daily_streak(user_id: int, days: int) -> bool:
     if days < 0:
         return False
@@ -1411,6 +1435,7 @@ async def set_daily_streak(user_id: int, days: int) -> bool:
         )
         await db.commit()
         return True
+
 
 # === Топ игроков ===
 async def get_top_tokens(limit: int = 10):
@@ -1843,13 +1868,6 @@ async def get_premium_level(user_id: int) -> int:
             except Exception:
                 pass
         return level
-async def migrate_forced_card():
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        try:
-            await db.execute("ALTER TABLE users ADD COLUMN forced_card_id INTEGER DEFAULT 0")
-        except aiosqlite.OperationalError:
-            pass
-        await db.commit()
 
 
 async def set_forced_card(user_id: int, card_id: int):
@@ -1869,6 +1887,7 @@ async def clear_forced_card(user_id: int):
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute("UPDATE users SET forced_card_id = 0 WHERE user_id = ?", (user_id,))
         await db.commit()
+
 
 async def set_premium(user_id: int, level: int, days: int = None):
     if days is not None:
@@ -2074,13 +2093,15 @@ async def apply_promo_reward(db, user_id: int, reward_type: str, reward_value: i
             "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?", (level, until, user_id)
         )
     elif reward_type == 'random_card':
-        from config import RARITY_ORDER
+        from config import RARITY_ORDER, NY_NG_NAMES
         base_order = [r for r in RARITY_ORDER if r not in COLLECT_ONLY_RARITIES]
         min_rarity_idx = min(reward_value, len(base_order) - 1)
         allowed = base_order[:min_rarity_idx + 1]
         placeholders = ",".join("?" * len(allowed))
+        ng_ph = ",".join("?" * len(NY_NG_NAMES))
         async with db.execute(
-            f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) ORDER BY RANDOM() LIMIT 1", allowed
+            f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) AND artwork_name NOT IN ({ng_ph}) ORDER BY RANDOM() LIMIT 1",
+            allowed + NY_NG_NAMES
         ) as cur:
             row = await cur.fetchone()
         if row:
@@ -2584,6 +2605,8 @@ async def get_finished_lotteries_to_finalize():
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("SELECT id FROM lotteries WHERE status = 'active' AND draw_at <= ?", (now,)) as cur:
             return [r[0] for r in await cur.fetchall()]
+
+
 # === Новогодний ивент ===
 async def migrate_ny():
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -2597,6 +2620,10 @@ async def migrate_ny():
                 last_task_reset TEXT DEFAULT ''
             )
         """)
+        try:
+            await db.execute("ALTER TABLE ny_users ADD COLUMN throws_total INTEGER DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
         await db.execute("""
             CREATE TABLE IF NOT EXISTS ny_items (
                 user_id INTEGER NOT NULL,
@@ -2674,7 +2701,6 @@ async def ny_available(user_id: int) -> bool:
 
 async def ny_ensure(user_id: int):
     from config import NY_TREE_SLOTS, NY_TREE_BASE_RATE
-    import json
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.execute("INSERT OR IGNORE INTO ny_users (user_id) VALUES (?)", (user_id,))
         await db.execute(
@@ -2760,7 +2786,6 @@ def _ny_rate(slots, garland, star) -> int:
 
 async def _ny_accrue(db, user_id: int):
     from config import NY_TREE_CAP_HOURS
-    from datetime import timedelta
     st = await ny_status()
     if st in ('off', 'paused'):
         return
@@ -2802,7 +2827,6 @@ async def _ny_accrue(db, user_id: int):
 
 
 async def ny_tree_view(user_id: int) -> dict:
-    import json
     from config import NY_TREE_SLOTS
     await ny_ensure(user_id)
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -2832,7 +2856,6 @@ async def ny_tree_collect(user_id: int) -> int:
 
 
 async def ny_tree_hang(user_id: int, idx: int, key: str) -> str:
-    import json
     from config import NY_TREE_SLOTS
     if not await ny_spend_item(user_id, key, 1):
         return 'no_item'
@@ -2865,7 +2888,6 @@ async def ny_tree_hang(user_id: int, idx: int, key: str) -> str:
 
 
 async def ny_tree_take(user_id: int, idx: int) -> str:
-    import json
     from config import NY_TREE_SLOTS
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await _ny_accrue(db, user_id)
@@ -2891,7 +2913,6 @@ async def ny_tree_take(user_id: int, idx: int) -> str:
 
 
 async def ny_set_deco(user_id: int, deco: str) -> bool:
-    import json
     from config import NY_TREE_SLOTS
     col = 'garland' if deco == 'garland' else 'star'
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -3036,6 +3057,8 @@ async def ny_throw_snowball(user_id: int, target_id: int) -> str:
     await ny_add_snow(user_id, 1)
     await ny_add_snow(target_id, 1)
     return 'ok'
+
+
 async def ny_get_items(user_id: int) -> dict:
     await ny_ensure(user_id)
     async with aiosqlite.connect(DATABASE_PATH) as db:
