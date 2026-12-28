@@ -2760,26 +2760,43 @@ def _ny_rate(slots, garland, star) -> int:
 
 async def _ny_accrue(db, user_id: int):
     from config import NY_TREE_CAP_HOURS
+    from datetime import timedelta
     st = await ny_status()
     if st in ('off', 'paused'):
         return
     async with db.execute(
-        "SELECT slots, garland, star, rate, pending, updated_at FROM ny_trees WHERE user_id = ?", (user_id,)
+        "SELECT rate, pending, updated_at FROM ny_trees WHERE user_id = ?", (user_id,)
     ) as cur:
         row = await cur.fetchone()
     if not row:
         return
-    slots, garland, star, rate, pending, updated_at = row
+    rate, pending, updated_at = row
+    rate = rate or 1
+    pending = pending or 0
     now = datetime.now()
-    if updated_at:
-        hours = (now - datetime.fromisoformat(updated_at)).total_seconds() / 3600.0
+    if not updated_at:
+        await db.execute(
+            "UPDATE ny_trees SET updated_at = ? WHERE user_id = ?", (now.isoformat(), user_id)
+        )
+        await db.commit()
+        return
+    last_dt = datetime.fromisoformat(updated_at)
+    seconds = (now - last_dt).total_seconds()
+    if seconds <= 0:
+        return
+    gained = int(rate * seconds / 3600.0)
+    if gained <= 0:
+        return
+    cap = rate * NY_TREE_CAP_HOURS
+    if pending + gained >= cap:
+        new_pending = cap
+        new_updated = now
     else:
-        hours = 0.0
-    gained = int(rate * hours)
-    pending = min((pending or 0) + gained, rate * NY_TREE_CAP_HOURS)
+        new_pending = pending + gained
+        new_updated = last_dt + timedelta(seconds=gained * 3600.0 / rate)
     await db.execute(
         "UPDATE ny_trees SET pending = ?, updated_at = ? WHERE user_id = ?",
-        (pending, now.isoformat(), user_id)
+        (new_pending, new_updated.isoformat(), user_id)
     )
     await db.commit()
 
