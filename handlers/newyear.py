@@ -6,16 +6,20 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from config import (
-    NY_TREE_SLOTS, NY_ITEM_NAMES, NY_CASES, NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE,
-    NY_SNOWBALL_RATE, NY_DUST_UPGRADE, NY_DAILY_TASKS, NY_ONCE_TASKS, NY_GARLAND_TASKS,
+    ADMIN_IDS, NY_TREE_SLOTS, NY_ITEM_NAMES, NY_CASES,
+    NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE, NY_SNOWBALL_RATE, NY_DUST_UPGRADE,
+    NY_DAILY_TASKS, NY_ONCE_TASKS, NY_GARLAND_TASKS,
     RARITY_EMOJI, RARITY_NAMES
 )
 from database.db import (
-    ny_status, ny_set_status, ny_available, ny_get_snow, ny_get_items,
+    ny_status, ny_set_status, ny_available,
+    ny_get_snow, ny_get_items, ny_get_item,
+    ny_add_snow, ny_add_item, ny_spend_snow, ny_spend_item,
     ny_tree_view, ny_tree_collect, ny_tree_hang, ny_tree_take,
     ny_tasks_status, ny_task_done, ny_after_task, ny_check_streak_task,
     ny_buy, ny_use_glintwein, ny_upgrade_ball, ny_open_case,
-    ny_throw_snowball, ny_inc_throws, ny_gift_ball, get_user_by_identifier
+    ny_throw_snowball, ny_inc_throws, ny_gift_ball,
+    get_user_by_identifier
 )
 
 router = Router()
@@ -27,6 +31,17 @@ NY_STATUS_NAMES = {
     'live': '🌍 Работает у всех',
 }
 
+NY_ADMIN_ITEMS = [
+    ('snow', '❄️ Снежинки'),
+    ('ball_common', '🔴 Обычный шар'),
+    ('ball_color', '🟣 Красочный шар'),
+    ('ball_magic', '✨ Волшебный шар'),
+    ('dust', '💫 Пыль'),
+    ('snowball', '🌨 Снежки'),
+    ('glintwein', '🍷 Глинтвейн'),
+    ('gloves', '🧤 Перчатки'),
+]
+
 
 class NyThrow(StatesGroup):
     target = State()
@@ -34,6 +49,12 @@ class NyThrow(StatesGroup):
 
 class NyGift(StatesGroup):
     target = State()
+
+
+class NyAdminState(StatesGroup):
+    identifier = State()
+    item = State()
+    amount = State()
 
 
 def _reward_text(reward: dict) -> str:
@@ -62,7 +83,7 @@ async def _send(target, text, builder):
             await target.message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 
-# === Админ-блок ===
+# === Админ: статусы ивента ===
 async def show_ny_admin(callback: CallbackQuery):
     st = await ny_status()
     text = (
@@ -79,6 +100,8 @@ async def show_ny_admin(callback: CallbackQuery):
     builder.button(text="⏸ Пауза", callback_data="admin:ny_pause")
     builder.button(text="🌍 Запустить ивент у всех", callback_data="admin:ny_live")
     builder.button(text="⚫ Выключить и убрать", callback_data="admin:ny_off")
+    builder.button(text="🎁 Выдать снежинки / шары", callback_data="admin:ny_give")
+    builder.button(text="➖ Списать снежинки / шары", callback_data="admin:ny_take")
     builder.button(text="⬅️ Назад в меню", callback_data="admin:menu")
     builder.adjust(1)
     await _send(callback, text, builder)
@@ -524,6 +547,11 @@ async def process_gift_target(message: Message, state: FSMContext):
     await message.answer(f"🎁 Какой шар подарить {user[2]}?", reply_markup=builder.as_markup())
 
 
+@router.message(NyGift.target)
+async def process_gift_invalid(message: Message):
+    await message.answer("❌ Введи @username или ID текстом.")
+
+
 @router.callback_query(F.data.startswith("ny:giftsend:"))
 async def cb_gift_send(callback: CallbackQuery, state: FSMContext, bot: Bot):
     data = await state.get_data()
@@ -554,3 +582,114 @@ async def cb_gift_cancel(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.answer("❌ Дарение отменено.")
     await callback.answer()
+
+
+# === Админ: выдача / списание НГ-ресурсов ===
+async def cb_ny_admin_start(callback: CallbackQuery, state: FSMContext, mode: str):
+    await state.update_data(ny_mode=mode)
+    await state.set_state(NyAdminState.identifier)
+    title = "🎁 Выдача" if mode == 'give' else "➖ Списание"
+    await callback.message.answer(
+        f"{title} НГ-ресурсов\n\nВведи @username или ID игрока:\n/cancel — отмена"
+    )
+    await callback.answer()
+
+
+@router.message(NyAdminState.identifier, F.text)
+async def process_ny_admin_identifier(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    user = await get_user_by_identifier(message.text.strip())
+    if not user:
+        await message.answer("❌ Игрок не найден. Введи ещё раз или /cancel")
+        return
+    await state.update_data(target=user[0], target_name=user[2])
+    await state.set_state(NyAdminState.item)
+    snow = await ny_get_snow(user[0])
+    items = await ny_get_items(user[0])
+    text = f"✅ {user[2]} (@{user[1] or user[0]})\n\n❄️ Снежинки: <b>{snow}</b>\n"
+    builder = InlineKeyboardBuilder()
+    for key, label in NY_ADMIN_ITEMS:
+        if key != 'snow':
+            text += f"{label}: {items.get(key, 0)}\n"
+        builder.button(text=label, callback_data=f"admin:ny_item:{key}")
+    builder.button(text="❌ Отмена", callback_data="admin:ny_cancel")
+    builder.adjust(1)
+    text += "\nВыбери ресурс:"
+    await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+
+async def cb_ny_admin_item(callback: CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("❌ Нет доступа", show_alert=True)
+        return
+    if await state.get_state() != NyAdminState.item.state:
+        await callback.answer("❌ Действие истекло, начни заново", show_alert=True)
+        return
+    key = callback.data.split(":")[2]
+    labels = dict(NY_ADMIN_ITEMS)
+    if key not in labels:
+        await callback.answer("❌ Неизвестный ресурс", show_alert=True)
+        return
+    await state.update_data(item=key)
+    await state.set_state(NyAdminState.amount)
+    await callback.message.answer(f"{labels[key]}\n\nВведи количество (число):")
+    await callback.answer()
+
+
+@router.message(NyAdminState.amount, F.text.isdigit())
+async def process_ny_admin_amount(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    data = await state.get_data()
+    await state.clear()
+    target = data.get('target')
+    key = data.get('item')
+    mode = data.get('ny_mode', 'give')
+    if not target or not key:
+        await message.answer("❌ Действие истекло, начни заново.")
+        return
+    n = int(message.text.strip())
+    if n <= 0:
+        await message.answer("❌ Количество должно быть больше 0.")
+        return
+    label = dict(NY_ADMIN_ITEMS).get(key, key)
+    if mode == 'give':
+        if key == 'snow':
+            await ny_add_snow(target, n)
+        else:
+            await ny_add_item(target, key, n)
+        action = "Выдано"
+    else:
+        if key == 'snow':
+            ok = await ny_spend_snow(target, n)
+        else:
+            ok = await ny_spend_item(target, key, n)
+        if not ok:
+            await message.answer(f"❌ У игрока #{target} недостаточно этого ресурса.")
+            return
+        action = "Списано"
+    if key == 'snow':
+        bal = await ny_get_snow(target)
+    else:
+        bal = await ny_get_item(target, key)
+    await message.answer(
+        f"✅ {action}: {label} ×<b>{n}</b>\n"
+        f"Игрок: #{target} ({data.get('target_name')})\n"
+        f"Остаток: <b>{bal}</b>",
+        parse_mode="HTML"
+    )
+
+
+async def cb_ny_admin_cancel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.answer("❌ Операция отменена.")
+    await callback.answer()
+
+
+@router.message(NyAdminState.identifier)
+@router.message(NyAdminState.item)
+@router.message(NyAdminState.amount)
+async def ny_admin_fallback(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("❌ Операция отменена. Начни заново из админ-панели.")

@@ -22,7 +22,10 @@ from handlers.events import (
     cb_seasonal_create, cb_seasonal_toggle, cb_seasonal_delete,
     cb_sale_create, cb_sale_stop, cb_sale_delete
 )
-from handlers.newyear import show_ny_admin, cb_ny_set
+from handlers.newyear import (
+    show_ny_admin, cb_ny_set,
+    cb_ny_admin_start, cb_ny_admin_item, cb_ny_admin_cancel
+)
 router = Router()
 
 VALID_RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'divine', 'secret',
@@ -352,6 +355,18 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
         return
     if section == "ny_off":
         await cb_ny_set(callback, 'off')
+        return
+    if section == "ny_give":
+        await cb_ny_admin_start(callback, state, 'give')
+        return
+    if section == "ny_take":
+        await cb_ny_admin_start(callback, state, 'take')
+        return
+    if section == "ny_item":
+        await cb_ny_admin_item(callback, state)
+        return
+    if section == "ny_cancel":
+        await cb_ny_admin_cancel(callback, state)
         return
     name = SECTION_NAMES.get(section, section)
     await callback.answer(f"🚧 «{name}» — в разработке", show_alert=True)
