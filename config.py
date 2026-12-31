@@ -200,3 +200,40 @@ NY_ONCE_TASKS = {
     'ny_throw50': {'name': '🌨 Бросить 50 снежков', 'reward': {'items': {'ball_magic': 1}}},
     'ny_first_ng': {'name': '🎴 Получить первую NG-карточку', 'reward': {'snow': 100}},
 }
+# === PvP Снежная битва ===
+PVP_SNOWMEN_CLASSES = {
+    'defender': {
+        'name': '🛡️ Защитник', 'hp': 100, 'armor': 300, 'damage': 0, 'speed': 10,
+        'ability': 'absolute_defense', 'emoji': '🛡️'
+    },
+    'fighter': {
+        'name': '⚔️ Боец', 'hp': 100, 'armor': 200, 'damage': 60, 'speed': 3,
+        'ability': 'circle_attack', 'emoji': '⚔️'
+    },
+    'worker': {
+        'name': '🔧 Рабочий', 'hp': 150, 'armor': 50, 'damage': 0, 'speed': 6,
+        'ability': 'repair', 'emoji': '🔧'
+    },
+    'healer': {
+        'name': '💚 Лекарь', 'hp': 70, 'armor': 0, 'damage': 0, 'speed': 7,
+        'ability': 'mass_heal', 'emoji': '💚'
+    },
+    'shooter': {
+        'name': '🎯 Стрелок', 'hp': 100, 'armor': 20, 'damage': 45, 'speed': 4,
+        'ability': 'piercing_shot', 'emoji': '🎯'
+    },
+    'grenadier': {
+        'name': '💣 Гренадёр', 'hp': 100, 'armor': 30, 'damage': 40, 'speed': 3,
+        'ability': 'stun', 'emoji': '💣'
+    },
+}
+
+PVP_SNOWMAN_PRICES = {
+    'defender': 200, 'fighter': 150, 'worker': 180,
+    'healer': 250, 'shooter': 220, 'grenadier': 200,
+}
+
+PVP_TEAM_SIZE = 4  # максимум снеговиков в команде
+PVP_FIELD_SIZE = 10  # поле 10x10
+PVP_REWARD_WIN = 50  # снежинок за победу
+PVP_REWARD_LOSE = 10  # снежинок за поражение

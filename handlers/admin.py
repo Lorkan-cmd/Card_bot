@@ -45,6 +45,7 @@ ADMIN_SECTIONS = [
     ("🎴 Карточки", "cards"),
     ("🎉 Ивенты", "events"),
     ("🎄 НГ-ивент", "ny"),
+    ("⚔️ ПвП ивент", "pvp"),
     ("✉️ Сообщение юзеру", "message"),
     ("🪙 Начислить токены", "tokens"),
     ("➖ Списать токены", "tokens_sub"),
@@ -368,8 +369,21 @@ async def cb_admin(callback: CallbackQuery, state: FSMContext):
     if section == "ny_cancel":
         await cb_ny_admin_cancel(callback, state)
         return
+    if section == "pvp":
+        await show_pvp_admin(callback)
+        return
+    if section == "pvp_test":
+        await cb_pvp_set(callback, 'test')
+        return
+    if section == "pvp_live":
+        await cb_pvp_set(callback, 'live')
+        return
+    if section == "pvp_off":
+        await cb_pvp_set(callback, 'off')
+        return
     name = SECTION_NAMES.get(section, section)
     await callback.answer(f"🚧 «{name}» — в разработке", show_alert=True)
+
 
 
 async def show_admin_stats(callback: CallbackQuery):
@@ -1318,6 +1332,46 @@ async def cmd_cancel(message: Message, state: FSMContext):
         return
     await state.clear()
     await message.answer("❌ Действие отменено.")
+
+
+PVP_STATUS_NAMES = {
+    'off': '⚫ Выключен',
+    'test': '🧪 Тест (только админы)',
+    'live': '🌍 Работает у всех',
+}
+
+
+async def show_pvp_admin(callback: CallbackQuery):
+    from database.db import pvp_status, ny_status
+    st = await pvp_status()
+    ny_st = await ny_status()
+
+    ny_text = "✅ НГ активен" if ny_st in ('live', 'test') else "❌ НГ выключен"
+
+    text = (
+        "⚔️ <b>ПвП ивент</b>\n\n"
+        f"Статус PvP: {PVP_STATUS_NAMES.get(st, st)}\n"
+        f"Статус НГ: {ny_text}\n\n"
+        "⚠️ PvP работает только когда НГ активен.\n"
+        "Отключение PvP не влияет на НГ.\n\n"
+        "🧪 Тест — PvP виден только админам.\n"
+        "🌍 У всех — PvP открыт всем игрокам.\n"
+        "⚫ Выключить — убрать PvP из бота."
+    )
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🧪 Запустить только у админа", callback_data="admin:pvp_test")
+    builder.button(text="🌍 Запустить у всех", callback_data="admin:pvp_live")
+    builder.button(text="⚫ Выключить", callback_data="admin:pvp_off")
+    builder.button(text="⬅️ Назад в меню", callback_data="admin:menu")
+    builder.adjust(1)
+    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+async def cb_pvp_set(callback: CallbackQuery, new_status: str):
+    from database.db import pvp_set_status
+    await pvp_set_status(new_status)
+    await show_pvp_admin(callback)
 
 
 @router.message(F.text.lower().in_(["админ", "🛠 админ"]))

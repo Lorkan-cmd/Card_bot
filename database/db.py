@@ -76,7 +76,60 @@ async def init_db():
     await migrate_tournaments()
     await migrate_lotteries()
     await migrate_ny()
+    await migrate_pvp()
+    await migrate_pvp_event()
 
+async def migrate_pvp():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS pvp_snowmen (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                class_key TEXT NOT NULL,
+                hp INTEGER NOT NULL,
+                max_hp INTEGER NOT NULL,
+                armor INTEGER NOT NULL,
+                max_armor INTEGER NOT NULL,
+                damage INTEGER NOT NULL,
+                speed INTEGER NOT NULL,
+                level INTEGER DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS pvp_teams (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                snowman_id INTEGER NOT NULL,
+                slot INTEGER NOT NULL,
+                FOREIGN KEY (snowman_id) REFERENCES pvp_snowmen(id)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS pvp_matches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attacker_id INTEGER NOT NULL,
+                defender_id INTEGER NOT NULL,
+                attacker_team TEXT NOT NULL,
+                defender_team TEXT NOT NULL,
+                field_state TEXT DEFAULT '{}',
+                turn INTEGER DEFAULT 1,
+                current_player INTEGER,
+                winner_id INTEGER,
+                status TEXT DEFAULT 'active',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS pvp_stats (
+                user_id INTEGER PRIMARY KEY,
+                wins INTEGER DEFAULT 0,
+                losses INTEGER DEFAULT 0,
+                win_streak INTEGER DEFAULT 0,
+                best_streak INTEGER DEFAULT 0
+            )
+        """)
+        await db.commit()
 
 # === Миграции ===
 async def migrate_users_table():
@@ -2670,6 +2723,41 @@ async def migrate_ny():
         await db.execute("INSERT OR IGNORE INTO ny_event (id, status) VALUES (1, 'off')")
         await db.commit()
 
+async def migrate_pvp_event():
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS pvp_event (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                status TEXT DEFAULT 'off'
+            )
+        """)
+        await db.execute("INSERT OR IGNORE INTO pvp_event (id, status) VALUES (1, 'off')")
+        await db.commit()
+
+async def pvp_status() -> str:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT status FROM pvp_event WHERE id = 1") as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 'off'
+
+async def pvp_set_status(new_status: str):
+    if new_status not in ('off', 'test', 'live'):
+        return
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE pvp_event SET status = ? WHERE id = 1", (new_status,))
+        await db.commit()
+
+async def pvp_available(user_id: int) -> bool:
+    from config import ADMIN_IDS
+    ny_st = await ny_status()
+    if ny_st not in ('live', 'test'):
+        return False
+    pvp_st = await pvp_status()
+    if pvp_st == 'live':
+        return True
+    if pvp_st == 'test':
+        return user_id in ADMIN_IDS
+    return False
 
 async def ny_status() -> str:
     async with aiosqlite.connect(DATABASE_PATH) as db:
