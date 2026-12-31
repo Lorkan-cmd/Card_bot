@@ -3,14 +3,14 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from config import ADMIN_IDS
-from database.db import ny_available
+from database.db import ny_available, pvp_available
 from database.db import add_user, get_user, process_referral, get_market_state
 
 logger = logging.getLogger(__name__)
 router = Router()
 
 
-def main_keyboard(user_id: int, ny_on: bool = False) -> ReplyKeyboardMarkup:
+def main_keyboard(user_id: int, ny_on: bool = False, pvp_on: bool = False) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="🎴 Арт"), KeyboardButton(text="📚 Коллекция")],
         [KeyboardButton(text="🏪 Рынок"), KeyboardButton(text="🎒 Инвентарь")],
@@ -22,6 +22,8 @@ def main_keyboard(user_id: int, ny_on: bool = False) -> ReplyKeyboardMarkup:
     ]
     if ny_on:
         rows.append([KeyboardButton(text="🎄 Новый год")])
+    if pvp_on:
+        rows.append([KeyboardButton(text="⚔️ Снежная битва")])
     if user_id in ADMIN_IDS:
         rows.append([KeyboardButton(text="🛠 Админ")])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -87,7 +89,8 @@ async def cmd_start(message: Message):
         logger.info(f"👤 Пользователь {user_id} уже есть в БД")
         text = f"👋 С возвращением, {first_name}!\nКнопки меню внизу 👇"
     ny_on = await ny_available(user_id)
-    await message.answer(text, reply_markup=main_keyboard(user_id, ny_on), parse_mode="HTML")
+    pvp_on = await pvp_available(user_id)
+    await message.answer(text, reply_markup=main_keyboard(user_id, ny_on, pvp_on), parse_mode="HTML")
     logger.info(f"📤 Ответ отправлен пользователю {user_id}")
 
 
@@ -95,7 +98,8 @@ async def cmd_start(message: Message):
 async def cmd_menu(message: Message):
     logger.info(f"📥 Получен /menu от user_id={message.from_user.id}")
     ny_on = await ny_available(message.from_user.id)
-    await message.answer("📋 Меню:", reply_markup=main_keyboard(message.from_user.id, ny_on))
+    pvp_on = await pvp_available(message.from_user.id)
+    await message.answer("📋 Меню:", reply_markup=main_keyboard(message.from_user.id, ny_on, pvp_on))
 
 
 @router.message(F.text.lower().in_(["инвентарь", "🎒 инвентарь"]))
@@ -185,3 +189,15 @@ async def text_profile(message: Message):
 async def text_promo(message: Message):
     from handlers.promo import show_promo_hub
     await show_promo_hub(message, message.from_user.id)
+
+
+@router.message(F.text.lower().in_(["новый год", "🎄 новый год"]))
+async def text_newyear(message: Message):
+    from handlers.newyear import cmd_newyear
+    await cmd_newyear(message)
+
+
+@router.message(F.text.lower().in_(["снежная битва", "⚔️ снежная битва", "pvp"]))
+async def text_pvp(message: Message):
+    from handlers.pvp import cmd_pvp
+    await cmd_pvp(message)
