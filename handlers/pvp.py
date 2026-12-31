@@ -18,6 +18,10 @@ import aiosqlite
 from config import DATABASE_PATH
 
 router = Router()
+@router.callback_query(F.data.startswith("pvp:"))
+async def pvp_catch_all(callback: CallbackQuery):
+    print(f"🔥 PVP CATCH ALL: {callback.data}")
+    await callback.answer(f"Получен callback: {callback.data}", show_alert=True)
 
 
 class PvpChallenge(StatesGroup):
