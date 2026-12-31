@@ -3067,7 +3067,8 @@ async def ny_check_garland(user_id: int) -> bool:
     from config import NY_GARLAND_TASKS
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute("SELECT tasks_total FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
-            total = (await cur.fetchone())[0] or 0
+            row = await cur.fetchone()
+            total = row[0] if row else 0
         if total < NY_GARLAND_TASKS:
             return False
     return await ny_set_deco(user_id, 'garland')
@@ -3082,7 +3083,8 @@ async def ny_check_star(user_id: int) -> bool:
             FROM user_cards uc JOIN cards c ON uc.card_id = c.card_id
             WHERE uc.user_id = ? AND c.artwork_name IN ({placeholders})
         """, [user_id] + NY_NG_NAMES) as cur:
-            have = (await cur.fetchone())[0]
+            row = await cur.fetchone()
+            have = row[0] if row else 0
         if have < len(NY_NG_NAMES):
             return False
     return await ny_set_deco(user_id, 'star')
