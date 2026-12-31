@@ -6,9 +6,12 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeDefault
 from config import BOT_TOKEN, ADMIN_IDS
-from database.db import init_db, get_expired_auctions, finalize_auction, reset_expired_premiums
-
-# === ИМПОРТ МОДУЛЕЙ ===
+from database.db import (
+    init_db, get_expired_auctions, finalize_auction,
+    get_finished_tournaments_to_finalize, finalize_tournament,
+    get_finished_lotteries_to_finalize, finalize_lottery,
+    reset_expired_premiums
+)
 from handlers import (
     start, collect, admin, collection, stats, market, trade, auction, daily,
     leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
@@ -34,22 +37,19 @@ USER_COMMANDS = [
     BotCommand(command="pvp", description="Снежная битва (PvP)"),
 ]
 
-
 async def set_commands(bot: Bot):
     await bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
 
-
 async def main():
-    print("🚀 [MAIN] ЗАПУСК БОТА...")
+    logger.info("=== Запуск бота ===")
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
 
-    # Подключение роутеров
+    # Подключение роутеров (каждый ТОЛЬКО ОДИН РАЗ)
     dp.include_router(start.router)
-    dp.include_router(admin.router)
-    dp.include_router(newyear.router)
-    dp.include_router(pvp.router)  # <-- PVP РОУТЕР ПОДКЛЮЧЕН
+    dp.include_router(support.router)
     dp.include_router(collect.router)
+    dp.include_router(admin.router)
     dp.include_router(collection.router)
     dp.include_router(stats.router)
     dp.include_router(market.router)
@@ -70,29 +70,76 @@ async def main():
     dp.include_router(events.router)
     dp.include_router(tournament.router)
     dp.include_router(lottery.router)
-    dp.include_router(support.router)
+    dp.include_router(newyear.router)
+    dp.include_router(pvp.router)
     dp.include_router(pvp_battle.router)
 
+    logger.info("Все роутеры подключены")
     await init_db()
     await set_commands(bot)
+    logger.info("Команды бота установлены")
 
     # Фоновые задачи
-    asyncio.create_task(background_watcher(bot))
+    asyncio.create_task(auction_checker(bot))
+    asyncio.create_task(tournament_checker(bot))
+    asyncio.create_task(lottery_checker(bot))
+    asyncio.create_task(premium_checker())
 
+    logger.info("=== Бот запущен и готов к работе ===")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("✅ [MAIN] БОТ ГОТОВ К РАБОТЕ. ОЖИДАНИЕ СООБЩЕНИЙ...\n")
     await dp.start_polling(bot)
 
 
-async def background_watcher(bot: Bot):
+# === Фоновые задачи ===
+async def auction_checker(bot: Bot):
     while True:
-        await asyncio.sleep(60)
         try:
-            for aid in await get_expired_auctions():
-                await finalize_auction(aid, bot=bot)
+            expired = await get_expired_auctions()
+            for aid in expired:
+                try:
+                    await finalize_auction(aid, bot=bot)
+                except Exception as e:
+                    logger.error(f"Ошибка завершения аукциона {aid}: {e}")
+        except Exception as e:
+            logger.error(f"Ошибка в auction_checker: {e}")
+        await asyncio.sleep(60)
+
+
+async def tournament_checker(bot: Bot):
+    while True:
+        try:
+            finished = await get_finished_tournaments_to_finalize()
+            for tid in finished:
+                try:
+                    await finalize_tournament(tid, bot=bot)
+                except Exception as e:
+                    logger.error(f"Ошибка завершения турнира {tid}: {e}")
+        except Exception as e:
+            logger.error(f"Ошибка в tournament_checker: {e}")
+        await asyncio.sleep(60)
+
+
+async def lottery_checker(bot: Bot):
+    while True:
+        try:
+            finished = await get_finished_lotteries_to_finalize()
+            for lid in finished:
+                try:
+                    await finalize_lottery(lid, bot=bot)
+                except Exception as e:
+                    logger.error(f"Ошибка завершения лотереи {lid}: {e}")
+        except Exception as e:
+            logger.error(f"Ошибка в lottery_checker: {e}")
+        await asyncio.sleep(60)
+
+
+async def premium_checker():
+    while True:
+        try:
             await reset_expired_premiums()
         except Exception as e:
-            logger.error(f"Background watcher error: {e}")
+            logger.error(f"Ошибка в premium_checker: {e}")
+        await asyncio.sleep(3600)
 
 
 if __name__ == "__main__":
