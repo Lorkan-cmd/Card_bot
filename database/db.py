@@ -93,6 +93,7 @@ async def migrate_pvp():
                 damage INTEGER NOT NULL,
                 speed INTEGER NOT NULL,
                 level INTEGER DEFAULT 0,
+                name TEXT DEFAULT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -129,8 +130,12 @@ async def migrate_pvp():
                 best_streak INTEGER DEFAULT 0
             )
         """)
+        # Добавляем поле name, если его нет (для существующих БД)
+        async with db.execute("PRAGMA table_info(pvp_snowmen)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if 'name' not in columns:
+            await db.execute("ALTER TABLE pvp_snowmen ADD COLUMN name TEXT DEFAULT NULL")
         await db.commit()
-
 # === Миграции ===
 async def migrate_users_table():
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -2721,6 +2726,13 @@ async def migrate_ny():
             )
         """)
         await db.execute("INSERT OR IGNORE INTO ny_event (id, status) VALUES (1, 'off')")
+        # Жетоны победителя и шкатулки
+        async with db.execute("PRAGMA table_info(ny_users)") as cur:
+            columns = [row[1] for row in await cur.fetchall()]
+        if 'winner_tokens' not in columns:
+            await db.execute("ALTER TABLE ny_users ADD COLUMN winner_tokens INTEGER DEFAULT 0")
+        if 'chests' not in columns:
+            await db.execute("ALTER TABLE ny_users ADD COLUMN chests INTEGER DEFAULT 0")
         await db.commit()
 
 async def migrate_pvp_event():
@@ -3377,3 +3389,91 @@ async def ny_open_case(user_id: int, key: str) -> dict:
                         await ny_after_task(user_id)
                     await ny_check_star(user_id)
     return {'ok': True, 'lines': lines, 'card': card_line, 'new_card': new_card}
+# === Жетоны победителя и шкатулки ===
+async def ny_get_winner_tokens(user_id: int) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT winner_tokens FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 0
+
+async def ny_add_winner_tokens(user_id: int, amount: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE ny_users SET winner_tokens = winner_tokens + ? WHERE user_id = ?", (amount, user_id))
+        await db.commit()
+
+async def ny_spend_winner_tokens(user_id: int, amount: int) -> bool:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT winner_tokens FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            if not row or row[0] < amount:
+                return False
+        await db.execute("UPDATE ny_users SET winner_tokens = winner_tokens - ? WHERE user_id = ?", (amount, user_id))
+        await db.commit()
+        return True
+
+async def ny_get_chests(user_id: int) -> int:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT chests FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 0
+
+async def ny_add_chests(user_id: int, amount: int):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        await db.execute("UPDATE ny_users SET chests = chests + ? WHERE user_id = ?", (amount, user_id))
+        await db.commit()
+
+async def ny_spend_chests(user_id: int, amount: int) -> bool:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT chests FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            if not row or row[0] < amount:
+                return False
+        await db.execute("UPDATE ny_users SET chests = chests - ? WHERE user_id = ?", (amount, user_id))
+        await db.commit()
+        return True
+
+# === Имя снеговика ===
+async def pvp_set_snowman_name(user_id: int, snowman_id: int, name: str) -> bool:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "UPDATE pvp_snowmen SET name = ? WHERE id = ? AND user_id = ?",
+            (name, snowman_id, user_id)
+        ) as cur:
+            await db.commit()
+            return cur.rowcount > 0
+
+async def pvp_get_snowman_name(snowman_id: int) -> str:
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("SELECT name FROM pvp_snowmen WHERE id = ?", (snowman_id,)) as cur:
+            row = await cur.fetchone()
+            return row[0] if row and row[0] else None
+
+# === Лидерборд ===
+async def pvp_leaderboard_wins(limit: int = 10):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("""
+            SELECT u.user_id, u.username, u.first_name, s.wins
+            FROM pvp_stats s JOIN users u ON s.user_id = u.user_id
+            WHERE s.wins > 0
+            ORDER BY s.wins DESC LIMIT ?
+        """, (limit,)) as cur:
+            return await cur.fetchall()
+
+async def pvp_leaderboard_streak(limit: int = 10):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("""
+            SELECT u.user_id, u.username, u.first_name, s.best_streak
+            FROM pvp_stats s JOIN users u ON s.user_id = u.user_id
+            WHERE s.best_streak > 0
+            ORDER BY s.best_streak DESC LIMIT ?
+        """, (limit,)) as cur:
+            return await cur.fetchall()
+
+async def pvp_leaderboard_best_snowman(limit: int = 10):
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute("""
+            SELECT u.user_id, u.username, u.first_name, s.class_key, s.level, s.name
+            FROM pvp_snowmen s JOIN users u ON s.user_id = u.user_id
+            ORDER BY s.level DESC, s.max_hp DESC LIMIT ?
+        """, (limit,)) as cur:
+            return await cur.fetchall()
