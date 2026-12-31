@@ -109,24 +109,30 @@ async def cb_pvp_menu(callback: CallbackQuery):
 # === Магазин ===
 @router.callback_query(F.data == "pvp:shop")
 async def pvp_shop(callback: CallbackQuery):
-    if not await _gate(callback):
-        return
-    snow = await ny_get_snow(callback.from_user.id)
-    text = f"🛒 <b>Магазин снеговиков</b>\n❄️ Баланс: <b>{snow}</b>\n\n"
-    builder = InlineKeyboardBuilder()
-    for key, cfg in PVP_SNOWMEN_CLASSES.items():
-        price = PVP_SNOWMAN_PRICES[key]
-        text += f"{cfg['emoji']} <b>{cfg['name']}</b> — {price} ❄\n"
-        text += f"   ❤️ {cfg['hp']} | 🛡️ {cfg['armor']} | ⚔️ {cfg['damage']} | 👣 {cfg['speed']}\n"
-        text += f"   Способность: {_ability_name(cfg['ability'])}\n\n"
-        builder.button(
-            text=f"Купить {cfg['name']} ({price} ❄)",
-            callback_data=f"pvp:buy:{key}"
-        )
-    builder.button(text="⬅️ Назад", callback_data="pvp:menu")
-    builder.adjust(1)
-    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
-    await callback.answer()
+    print(f"🔥 PVP SHOP CLICKED by {callback.from_user.id}")
+    try:
+        if not await _gate(callback):
+            print(f"🚫 PVP SHOP: _gate failed for {callback.from_user.id}")
+            return
+        snow = await ny_get_snow(callback.from_user.id)
+        text = f"🛒 <b>Магазин снеговиков</b>\n❄️ Баланс: <b>{snow}</b>\n\n"
+        builder = InlineKeyboardBuilder()
+        for key, cfg in PVP_SNOWMEN_CLASSES.items():
+            price = PVP_SNOWMAN_PRICES[key]
+            text += f"{cfg['emoji']} <b>{cfg['name']}</b> — {price} ❄\n"
+            text += f"   ❤️ {cfg['hp']} | 🛡️ {cfg['armor']} | ⚔️ {cfg['damage']} | 👣 {cfg['speed']}\n"
+            text += f"   Способность: {_ability_name(cfg['ability'])}\n\n"
+            builder.button(
+                text=f"Купить {cfg['name']} ({price} ❄)",
+                callback_data=f"pvp:buy:{key}"
+            )
+        builder.button(text="⬅️ Назад", callback_data="pvp:menu")
+        builder.adjust(1)
+        await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        await callback.answer()
+    except Exception as e:
+        print(f"❌ PVP SHOP ERROR: {e}")
+        await callback.answer(f"❌ Ошибка: {e}", show_alert=True)
 
 
 def _ability_name(key: str) -> str:
