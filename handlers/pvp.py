@@ -595,10 +595,12 @@ def _round(attackers, defenders, stun_map, log, side_tag):
 
 
 # === Статистика ===
-@router.callback_query(F.data == "pvp:stats")
-async def pvp_stats(callback: CallbackQuery):
+@router.callback_query(F.data == "pvp:shop")
+async def pvp_shop(callback: CallbackQuery):
+    print(f"🔥 PVP SHOP CLICKED by {callback.from_user.id}")  # <-- ДОБАВИТЬ
     if not await _gate(callback):
         return
+    # ... остальной код
     uid = callback.from_user.id
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
