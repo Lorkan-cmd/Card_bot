@@ -15,7 +15,7 @@ try:
         start, collect, admin, collection, stats, market, trade, auction, daily,
         leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
         profile, expedition, premium, premium_shop, promo, events, tournament,
-        lottery, support, newyear, pvp
+        lottery, support, newyear, pvp,pvp_battle
     )
 
     print("✅ [MAIN] ИМПОРТ PVP УСПЕШЕН")
@@ -79,6 +79,8 @@ async def main():
     dp.include_router(tournament.router)
     dp.include_router(lottery.router)
     dp.include_router(support.router)
+    dp.include_router(pvp.router)
+    dp.include_router(pvp_battle.router)
 
     await init_db()
     await set_commands(bot)
