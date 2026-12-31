@@ -31,6 +31,14 @@ USER_COMMANDS = [
     BotCommand(command="start", description="Запуск / Меню"),
     BotCommand(command="menu", description="Показать кнопки меню"),
     BotCommand(command="collect", description="Получить карточку"),
+    BotCommand(command="collection", description="Моя коллекция"),
+    BotCommand(command="stats", description="Моя статистика"),
+    BotCommand(command="market", description="Рынок"),
+    BotCommand(command="daily", description="Ежедневный бонус"),
+    BotCommand(command="top", description="Топ игроков"),
+    BotCommand(command="achievements", description="Достижения"),
+    BotCommand(command="referral", description="Пригласить друга"),
+    BotCommand(command="promo", description="Промокод"),
     BotCommand(command="pvp", description="Снежная битва (PvP)"),
 ]
 
