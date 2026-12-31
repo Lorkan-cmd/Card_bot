@@ -210,13 +210,23 @@ async def pvp_collection(callback: CallbackQuery):
         cfg = PVP_SNOWMEN_CLASSES[class_key]
         name_text = f" — <i>{name}</i>" if name else ""
         text += f"{cfg['emoji']} <b>{cfg['name']}</b>{name_text} (ур. {level})\n"
-        text += f"   ❤️ {hp}/{max_hp} | 🛡️ {armor}/{max_armor} | ⚔️ {damage}\n\n"
-        builder.button(text=f"⬆️ Прокачать (ур.{level})", callback_data=f"pvp:upgrade:{sm_id}")
+        text += f"   ❤️ {hp}/{max_hp} | 🛡️ {armor}/{max_armor} | ⚔️ {damage}\n"
+
+        if level < 10:
+            snow_cost = UPGRADE_COSTS[level]
+            token_cost = max(0,
+                             level - PVP_UPGRADE_TOKEN_START_LEVEL + 1) if level >= PVP_UPGRADE_TOKEN_START_LEVEL else 0
+            cost_text = f"{snow_cost} ❄"
+            if token_cost > 0:
+                cost_text += f" + {token_cost} 🏅"
+            text += f"   💰 Прокачка: {cost_text}\n\n"
+            builder.button(text=f"⬆️ Прокачать ({cost_text})", callback_data=f"pvp:upgrade:{sm_id}")
+        else:
+            text += f"   ✅ Максимальный уровень\n\n"
+
         builder.button(text=f"✏️ Переименовать", callback_data=f"pvp:rename:{sm_id}")
     builder.button(text="⬅️ Назад", callback_data="pvp:menu")
     builder.adjust(2)
-    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
-    await callback.answer()
 
 
 # === Переименование ===
@@ -402,12 +412,11 @@ async def process_challenge(message: Message, state: FSMContext, bot: Bot):
         await state.clear()
         return
 
-    result = await run_battle(uid, target_id, bot)
+    atk_result, def_result = await run_battle(uid, target_id, bot)
     await state.clear()
-    await message.answer(result, parse_mode="HTML")
+    await message.answer(atk_result, parse_mode="HTML")
     try:
-        await bot.send_message(target_id, f"⚔️ <b>На тебя напал {message.from_user.first_name}!</b>\n\n{result}",
-                               parse_mode="HTML")
+        await bot.send_message(target_id, f"⚔️ <b>На тебя напал {message.from_user.first_name}!</b>\n\n{def_result}", parse_mode="HTML")
     except Exception:
         pass
 
@@ -446,54 +455,48 @@ async def run_battle(attacker_id: int, defender_id: int, bot: Bot) -> str:
     winner_team = atk_team if atk_alive else def_team
     loser_team = def_team if atk_alive else atk_team
 
-    # Подсчёт наград
+    # Формируем два разных текста — для атакующего и защитника
     atk_survived = sum(1 for f in atk_team if f['alive'])
     def_survived = sum(1 for f in def_team if f['alive'])
     atk_killed = len(def_team) - def_survived
     def_killed = len(atk_team) - atk_survived
 
-    # Награды победителю
-    winner_reward = PVP_REWARD_WIN + (
-        atk_survived if winner_id == attacker_id else def_survived) * PVP_REWARD_PER_SURVIVE
+    # Награды
+    winner_reward = PVP_REWARD_WIN + (atk_survived if winner_id == attacker_id else def_survived) * PVP_REWARD_PER_SURVIVE
     await ny_add_snow(winner_id, winner_reward)
-    await ny_add_chests(winner_id, 1)  # Шкатулка победителя
+    await ny_add_chests(winner_id, 1)
 
-    # Награды проигравшему
     loser_reward = PVP_REWARD_LOSE + (def_killed if loser_id == defender_id else atk_killed) * PVP_REWARD_PER_KILL
     await ny_add_snow(loser_id, loser_reward)
 
     # Статистика
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING",
-            (winner_id,))
-        await db.execute(
-            "INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING",
-            (loser_id,))
-        await db.execute(
-            "UPDATE pvp_stats SET wins = wins + 1, win_streak = win_streak + 1, best_streak = MAX(best_streak, win_streak + 1) WHERE user_id = ?",
-            (winner_id,))
+        await db.execute("INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING", (winner_id,))
+        await db.execute("INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING", (loser_id,))
+        await db.execute("UPDATE pvp_stats SET wins = wins + 1, win_streak = win_streak + 1, best_streak = MAX(best_streak, win_streak + 1) WHERE user_id = ?", (winner_id,))
         await db.execute("UPDATE pvp_stats SET losses = losses + 1, win_streak = 0 WHERE user_id = ?", (loser_id,))
-        await db.execute(
-            "INSERT INTO pvp_matches (attacker_id, defender_id, attacker_team, defender_team, turn, winner_id, status) VALUES (?, ?, ?, ?, ?, ?, 'finished')",
-            (attacker_id, defender_id, json.dumps([r[1] for r in atk_rows]), json.dumps([r[1] for r in def_rows]),
-             round_num, winner_id))
+        await db.execute("INSERT INTO pvp_matches (attacker_id, defender_id, attacker_team, defender_team, turn, winner_id, status) VALUES (?, ?, ?, ?, ?, ?, 'finished')", (attacker_id, defender_id, json.dumps([r[1] for r in atk_rows]), json.dumps([r[1] for r in def_rows]), round_num, winner_id))
         await db.commit()
 
-    winner_name = "Ты" if winner_id == attacker_id else "Соперник"
-    survivor_count = atk_survived if winner_id == attacker_id else def_survived
-    killed_count = def_killed if loser_id == defender_id else atk_killed
-
-    return (
-            f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
-            f"🏆 Победитель: <b>{winner_name}</b>\n"
-            f"   +{PVP_REWARD_WIN} ❄ базовая награда\n"
-            f"   +{survivor_count * PVP_REWARD_PER_SURVIVE} ❄ за {survivor_count} выживших\n"
-            f"   🎁 +1 шкатулка победителя\n\n"
-            f"💀 Проигравший: +{PVP_REWARD_LOSE + killed_count * PVP_REWARD_PER_KILL} ❄\n"
-            f"   ({PVP_REWARD_LOSE} базовая + {killed_count * PVP_REWARD_PER_KILL} за {killed_count} убитых)\n\n"
-            f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+    # Текст для атакующего
+    atk_text = (
+        f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+        f"{'🏆 Ты победил!' if winner_id == attacker_id else '💀 Ты проиграл!'}\n"
+        f"{'+' + str(winner_reward) + ' ❄' if winner_id == attacker_id else '+' + str(loser_reward) + ' ❄'}\n"
+        f"{'🎁 +1 шкатулка победителя' if winner_id == attacker_id else ''}\n\n"
+        f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
     )
+
+    # Текст для защитника
+    def_text = (
+        f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+        f"{'🏆 Ты победил!' if winner_id == defender_id else '💀 Ты проиграл!'}\n"
+        f"{'+' + str(winner_reward) + ' ❄' if winner_id == defender_id else '+' + str(loser_reward) + ' ❄'}\n"
+        f"{'🎁 +1 шкатулка победителя' if winner_id == defender_id else ''}\n\n"
+        f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+    )
+
+    return atk_text, def_text
 
 
 def _make_fighter(row):
