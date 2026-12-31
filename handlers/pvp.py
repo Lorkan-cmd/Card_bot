@@ -545,9 +545,3 @@ async def cmd_cancel(message: Message, state: FSMContext):
 async def pvp_fallback(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("❌ Вызов отменён.")
-
-# === ЖЕСТКИЙ ТЕСТ: ЛОВИМ ВСЁ ===
-@router.callback_query()
-async def catch_everything(callback: CallbackQuery):
-    print(f"🚨 PVP CAUGHT CALLBACK: {callback.data}")
-    await callback.answer(f"Поймал: {callback.data}", show_alert=True)
