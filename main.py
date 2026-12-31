@@ -8,21 +8,13 @@ from aiogram.types import BotCommand, BotCommandScopeDefault
 from config import BOT_TOKEN, ADMIN_IDS
 from database.db import init_db, get_expired_auctions, finalize_auction, reset_expired_premiums
 
-# === ЖЕСТКАЯ ПРОВЕРКА ИМПОРТА ===
-print("🔥 [MAIN] НАЧАЛО ЗАГРУЗКИ МОДУЛЕЙ")
-try:
-    from handlers import (
-        start, collect, admin, collection, stats, market, trade, auction, daily,
-        leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
-        profile, expedition, premium, premium_shop, promo, events, tournament,
-        lottery, support, newyear, pvp,pvp_battle
-    )
-
-    print("✅ [MAIN] ИМПОРТ PVP УСПЕШЕН")
-    print(f"🔥 [MAIN] В PVP.ROUTER ЗАРЕГИСТРИРОВАНО ОБРАБОТЧИКОВ: {len(pvp.router.handlers)}")
-except Exception as e:
-    print(f"❌ [MAIN] КРИТИЧЕСКАЯ ОШИБКА ИМПОРТА PVP: {e}")
-print("🔥 [MAIN] КОНЕЦ ПРОВЕРКИ ИМПОРТА\n")
+# === ИМПОРТ МОДУЛЕЙ ===
+from handlers import (
+    start, collect, admin, collection, stats, market, trade, auction, daily,
+    leaderboard, achievements, referral, trade_exchange, daily_tasks, gifts,
+    profile, expedition, premium, premium_shop, promo, events, tournament,
+    lottery, support, newyear, pvp, pvp_battle
+)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -79,7 +71,6 @@ async def main():
     dp.include_router(tournament.router)
     dp.include_router(lottery.router)
     dp.include_router(support.router)
-    dp.include_router(pvp.router)
     dp.include_router(pvp_battle.router)
 
     await init_db()
