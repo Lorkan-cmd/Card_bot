@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from config import (
     ADMIN_IDS, NY_TREE_SLOTS, NY_ITEM_NAMES, NY_CASES,
     NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE, NY_SNOWBALL_RATE, NY_DUST_UPGRADE,
+    NY_BELL_PRICE, NY_ELF_PRICE, NY_ELF_SNOWBALLS,
     NY_DAILY_TASKS, NY_ONCE_TASKS, NY_GARLAND_TASKS,
     RARITY_EMOJI, RARITY_NAMES
 )
@@ -18,7 +19,7 @@ from database.db import (
     ny_tree_view, ny_tree_collect, ny_tree_hang, ny_tree_take,
     ny_tasks_status, ny_task_done, ny_after_task, ny_check_streak_task,
     ny_buy, ny_use_glintwein, ny_upgrade_ball, ny_open_case,
-    ny_throw_snowball, ny_inc_throws, ny_gift_ball,
+    ny_throw_snowball, ny_throw_elf, ny_inc_throws, ny_gift_ball,
     get_user_by_identifier
 )
 
@@ -40,6 +41,8 @@ NY_ADMIN_ITEMS = [
     ('snowball', '🌨 Снежки'),
     ('glintwein', '🍷 Глинтвейн'),
     ('gloves', '🧤 Перчатки'),
+    ('bell', '🔔 Колокольчик'),
+    ('elf', '🧝 Эльф-наёмник'),
 ]
 
 
@@ -93,7 +96,7 @@ async def show_ny_admin(callback: CallbackQuery):
         "⏸ Пауза — никто не играет, доход ёлок заморожен.\n"
         "🌍 У всех — ивент открыт всем игрокам.\n"
         "⚫ Выключить — убрать ивент из бота.\n"
-        "   Карточки и коллекции игроков остаются."
+        "Карточки и коллекции игроков остаются."
     )
     builder = InlineKeyboardBuilder()
     builder.button(text="🧪 Запустить только у админа", callback_data="admin:ny_test")
@@ -128,14 +131,16 @@ async def show_ny_hub(target, uid: int):
     tree = await ny_tree_view(uid)
     items = await ny_get_items(uid)
     balls = sum(1 for s in tree['slots'] if s)
-    deco = (' + 🎇' if tree['garland'] else '') + (' + ⭐' if tree['star'] else '')
+    deco = (' + Garland' if tree['garland'] else '') + (' + ⭐' if tree['star'] else '')
+    deco = deco.replace('Garland', '🎆')
+    bell_note = " | 🔔 Автосбор" if items.get('bell') else ""
     text = (
         "🎄 <b>Новогодний ивент</b>\n\n"
         f"❄️ Снежинки: <b>{snow}</b>\n"
         f"🎄 Ёлка: {balls}/{NY_TREE_SLOTS} шаров{deco}\n"
-        f"📈 Доход: <b>{tree['rate']}</b> ❄/час\n"
+        f"📈 Доход: <b>{tree['rate']}</b> ❄/час{bell_note}\n"
         f"🎁 Накопилось: <b>{tree['pending']}</b> ❄\n\n"
-        f"🌨 Снежки: {items.get('snowball', 0)} | 💫 Пыль: {items.get('dust', 0)}"
+        f"🌨 Снежки: {items.get('snowball', 0)} | 💫 Пыль: {items.get('dust', 0)} | 🧝 Эльфы: {items.get('elf', 0)}"
     )
     builder = InlineKeyboardBuilder()
     builder.button(text=f"🎁 Собрать ({tree['pending']} ❄)", callback_data="ny:collect")
@@ -187,7 +192,7 @@ async def show_tree(target, uid: int):
             builder.button(text=f"{i + 1}. Повесить шар", callback_data=f"ny:slot:{i}")
     gar = '✅' if tree['garland'] else f"⬜ ({NY_GARLAND_TASKS} заданий)"
     star = '✅' if tree['star'] else '⬜ (все 6 NG-карт)'
-    text += f"\n🎇 Гирлянда: {gar}\n⭐ Звезда: {star}"
+    text += f"\n🎆 Гирлянда: {gar}\n⭐ Звезда: {star}"
     builder.button(text="⬅️ Назад", callback_data="ny:hub")
     builder.adjust(1)
     await _send(target, text, builder)
@@ -308,20 +313,28 @@ async def show_shop(target, uid: int):
     snow = await ny_get_snow(uid)
     items = await ny_get_items(uid)
     gloves = '✅ куплены' if items.get('gloves') else '— не куплены —'
+    bell = '✅ куплен (автосбор)' if items.get('bell') else '— не куплен —'
     text = (
         f"🛒 <b>Новогодняя лавка</b>\n❄️ Баланс: <b>{snow}</b>\n\n"
         f"🍷 Глинтвейн — {NY_GLINTWEIN_PRICE} ❄ (сброс ежедневных заданий)\n"
-        f"   В наличии: {items.get('glintwein', 0)}\n"
+        f"  В наличии: {items.get('glintwein', 0)}\n"
         f"🧤 Перчатки — {NY_GLOVES_PRICE} ❄ (разово, открывают снежки)\n"
-        f"   {gloves}\n"
+        f"  {gloves}\n"
+        f"🔔 Колокольчик — {NY_BELL_PRICE} ❄ (разово, автосбор с ёлки)\n"
+        f"  {bell}\n"
+        f"🧝 Эльф-наёмник — {NY_ELF_PRICE} ❄ (залп из {NY_ELF_SNOWBALLS} снежков)\n"
+        f"  В наличии: {items.get('elf', 0)}\n"
         f"🌨 Снежки — 1 ❄ = {NY_SNOWBALL_RATE} шт\n"
-        f"   В наличии: {items.get('snowball', 0)}\n\n"
+        f"  В наличии: {items.get('snowball', 0)}\n\n"
         f"💫 Пыль: {items.get('dust', 0)} — {NY_DUST_UPGRADE} пыли = апгрейд шара"
     )
     builder = InlineKeyboardBuilder()
     builder.button(text=f"🍷 Глинтвейн ({NY_GLINTWEIN_PRICE})", callback_data="ny:buy:glintwein:1")
     if not items.get('gloves'):
         builder.button(text=f"🧤 Перчатки ({NY_GLOVES_PRICE})", callback_data="ny:buy:gloves:1")
+    if not items.get('bell'):
+        builder.button(text=f"🔔 Колокольчик ({NY_BELL_PRICE})", callback_data="ny:buy:bell:1")
+    builder.button(text=f"🧝 Эльф-наёмник ({NY_ELF_PRICE})", callback_data="ny:buy:elf:1")
     builder.button(text=f"🌨 Снежки ×{NY_SNOWBALL_RATE} (1 ❄)", callback_data="ny:buy:snowball:1")
     builder.button(text=f"🌨 Снежки ×{NY_SNOWBALL_RATE * 10} (10 ❄)", callback_data="ny:buy:snowball:10")
     for key in ('ball_common', 'ball_color'):
@@ -383,7 +396,7 @@ async def show_cases(target, uid: int):
     text = f"📦 <b>Новогодние кейсы</b>\n❄️ Баланс: <b>{snow}</b>\n\n"
     builder = InlineKeyboardBuilder()
     for key, cfg in NY_CASES.items():
-        text += f"{cfg['name']} — <b>{cfg['price']}</b> ❄\n   Шанс NG-карты: {cfg['ng_chance']}%\n"
+        text += f"{cfg['name']} — <b>{cfg['price']}</b> ❄\n  Шанс NG-карты: {cfg['ng_chance']}%\n"
         builder.button(text=f"Открыть {cfg['name']} ({cfg['price']})", callback_data=f"ny:opencase:{key}")
     builder.button(text="⬅️ Назад", callback_data="ny:hub")
     builder.adjust(1)
@@ -439,12 +452,16 @@ async def cb_snow(callback: CallbackQuery):
     text = (
         "🌨 <b>Снежки</b>\n\n"
         f"Снежков: <b>{items.get('snowball', 0)}</b>\n"
+        f"Эльфов-наёмников: <b>{items.get('elf', 0)}</b>\n"
         f"Перчатки: {'✅' if items.get('gloves') else '❌ купи в лавке'}\n\n"
-        "Бросок даёт <b>+1 ❄ тебе и +1 ❄ цели</b>.\n"
-        "Лимит: 3 в одного человека и 30 в сутки."
+        "Обычный бросок: <b>+1 ❄ тебе и +1 ❄ цели</b>.\n"
+        f"Эльф-наёмник: залп из {NY_ELF_SNOWBALLS} снежков "
+        f"(<b>+{NY_ELF_SNOWBALLS} ❄ тебе и +{NY_ELF_SNOWBALLS} ❄ цели</b>).\n"
+        "Лимит: 3 в одного человека (для обычных бросков) и 30 в сутки."
     )
     builder = InlineKeyboardBuilder()
     builder.button(text="🌨 Бросить снежок", callback_data="ny:throw")
+    builder.button(text=f"🧝 Отправить эльфа ({NY_ELF_SNOWBALLS} снежков)", callback_data="ny:elf_throw")
     builder.button(text="🎁 Подарить шар", callback_data="ny:gift")
     builder.button(text="⬅️ Назад", callback_data="ny:hub")
     builder.adjust(1)
@@ -464,21 +481,89 @@ async def cb_throw(callback: CallbackQuery, state: FSMContext):
     if not items.get('snowball'):
         await callback.answer("❌ Нет снежков, купи в лавке", show_alert=True)
         return
+    await state.update_data(throw_mode='single')
     await state.set_state(NyThrow.target)
     await callback.message.answer("🌨 Введи @username или ID того, в кого бросить снежок:\n/cancel — отмена")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "ny:elf_throw")
+async def cb_elf_throw(callback: CallbackQuery, state: FSMContext):
+    if not await _gate(callback):
+        return
+    uid = callback.from_user.id
+    items = await ny_get_items(uid)
+    if not items.get('gloves'):
+        await callback.answer("❌ Сначала купи перчатки в лавке", show_alert=True)
+        return
+    if items.get('elf', 0) < 1:
+        await callback.answer("❌ У тебя нет эльфа-наёмника, купи в лавке", show_alert=True)
+        return
+    if items.get('snowball', 0) < NY_ELF_SNOWBALLS:
+        await callback.answer(
+            f"❌ Нужно минимум {NY_ELF_SNOWBALLS} снежков для залпа эльфа",
+            show_alert=True
+        )
+        return
+    await state.update_data(throw_mode='elf')
+    await state.set_state(NyThrow.target)
+    await callback.message.answer(
+        f"🧝 Введи @username или ID цели для залпа эльфа ({NY_ELF_SNOWBALLS} снежков):\n/cancel — отмена"
+    )
     await callback.answer()
 
 
 @router.message(NyThrow.target, F.text)
 async def process_throw(message: Message, state: FSMContext, bot: Bot):
     uid = message.from_user.id
+    data = await state.get_data()
+    mode = data.get('throw_mode', 'single')
+
     user = await get_user_by_identifier(message.text.strip())
     if not user:
         await message.answer("❌ Игрок не найден. Введи ещё раз или /cancel")
         return
+
     target = user[0]
-    res = await ny_throw_snowball(uid, target)
     await state.clear()
+
+    if mode == 'elf':
+        res, total = await ny_throw_elf(uid, target)
+        reasons = {
+            'self': "❌ В себя эльфа отправлять нельзя",
+            'no_gloves': "❌ Нужны перчатки",
+            'no_elf': "❌ У тебя нет эльфа-наёмника",
+            'no_snowball': f"❌ Нужно минимум {NY_ELF_SNOWBALLS} снежков",
+            'day_limit': "❌ Не хватает дневного лимита бросков (макс. 30 в сутки)",
+        }
+        if res != 'ok':
+            await message.answer(reasons.get(res, "❌ Не удалось отправить эльфа"))
+            return
+
+        await ny_task_done(uid, 'ny_throw1')
+        if total >= 10:
+            await ny_task_done(uid, 'ny_throw10')
+        if total >= 50:
+            await ny_task_done(uid, 'ny_throw50')
+        await ny_after_task(uid)
+
+        await message.answer(
+            f"🧝 Эльф-наёмник обрушил залп из {NY_ELF_SNOWBALLS} снежков на {user[2]}!\n"
+            f"Вы оба получили <b>+{NY_ELF_SNOWBALLS} ❄</b>",
+            parse_mode="HTML"
+        )
+        try:
+            await bot.send_message(
+                target,
+                f"🧝 В тебя прилетел залп из {NY_ELF_SNOWBALLS} снежков от эльфа {message.from_user.first_name}!\n"
+                f"Ты получил <b>+{NY_ELF_SNOWBALLS} ❄</b>",
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+        return
+
+    res = await ny_throw_snowball(uid, target)
     reasons = {
         'self': "❌ В себя бросать нельзя",
         'no_gloves': "❌ Нужны перчатки",
@@ -489,6 +574,7 @@ async def process_throw(message: Message, state: FSMContext, bot: Bot):
     if res != 'ok':
         await message.answer(reasons.get(res, "❌ Не удалось бросить"))
         return
+
     total = await ny_inc_throws(uid)
     await ny_task_done(uid, 'ny_throw1')
     if total >= 10:
@@ -496,6 +582,7 @@ async def process_throw(message: Message, state: FSMContext, bot: Bot):
     if total >= 50:
         await ny_task_done(uid, 'ny_throw50')
     await ny_after_task(uid)
+
     await message.answer(f"🌨 Снежок полетел в {user[2]}! Вы оба получили <b>+1 ❄</b>", parse_mode="HTML")
     try:
         await bot.send_message(
@@ -688,8 +775,15 @@ async def cb_ny_admin_cancel(callback: CallbackQuery, state: FSMContext):
 
 
 @router.message(NyAdminState.identifier)
+async def process_ny_admin_identifier_invalid(message: Message):
+    await message.answer("❌ Введи @username или ID текстом.")
+
+
 @router.message(NyAdminState.item)
+async def process_ny_admin_item_invalid(message: Message):
+    await message.answer("❌ Выбери ресурс кнопкой выше или нажми Отмена.")
+
+
 @router.message(NyAdminState.amount)
-async def ny_admin_fallback(message: Message, state: FSMContext):
-    await state.clear()
-    await message.answer("❌ Операция отменена. Начни заново из админ-панели.")
+async def process_ny_admin_amount_invalid(message: Message):
+    await message.answer("❌ Введи целое положительное число.")

@@ -2068,6 +2068,8 @@ async def activate_promo_code(user_id: int, code: str) -> dict:
 
 
 async def apply_promo_reward(db, user_id: int, reward_type: str, reward_value: int):
+    from config import NY_NG_NAMES
+    ng_ph = ",".join("?" * len(NY_NG_NAMES))
     if reward_type == 'tokens':
         await db.execute("UPDATE users SET tokens = tokens + ? WHERE user_id = ?", (reward_value, user_id))
     elif reward_type == 'propusk':
@@ -2093,12 +2095,11 @@ async def apply_promo_reward(db, user_id: int, reward_type: str, reward_value: i
             "UPDATE users SET premium_level = ?, premium_until = ? WHERE user_id = ?", (level, until, user_id)
         )
     elif reward_type == 'random_card':
-        from config import RARITY_ORDER, NY_NG_NAMES
+        from config import RARITY_ORDER
         base_order = [r for r in RARITY_ORDER if r not in COLLECT_ONLY_RARITIES]
         min_rarity_idx = min(reward_value, len(base_order) - 1)
         allowed = base_order[:min_rarity_idx + 1]
         placeholders = ",".join("?" * len(allowed))
-        ng_ph = ",".join("?" * len(NY_NG_NAMES))
         async with db.execute(
             f"SELECT card_id FROM cards WHERE rarity IN ({placeholders}) AND artwork_name NOT IN ({ng_ph}) ORDER BY RANDOM() LIMIT 1",
             allowed + NY_NG_NAMES
@@ -2771,6 +2772,14 @@ async def ny_spend_item(user_id: int, key: str, n: int) -> bool:
         return True
 
 
+async def _ny_has_bell(db, user_id: int) -> bool:
+    async with db.execute(
+        "SELECT count FROM ny_items WHERE user_id = ? AND item_key = 'bell'", (user_id,)
+    ) as cur:
+        row = await cur.fetchone()
+        return bool(row and row[0] > 0)
+
+
 def _ny_rate(slots, garland, star) -> int:
     from config import NY_TREE_BASE_RATE, NY_BALL_RATE, NY_GARLAND_RATE, NY_STAR_RATE
     rate = NY_TREE_BASE_RATE
@@ -2811,19 +2820,38 @@ async def _ny_accrue(db, user_id: int):
         return
     gained = int(rate * seconds / 3600.0)
     if gained <= 0:
+        if await _ny_has_bell(db, user_id):
+            await _ny_bell_flush(db, user_id)
         return
-    cap = rate * NY_TREE_CAP_HOURS
-    if pending + gained >= cap:
-        new_pending = cap
-        new_updated = now
-    else:
+    bell = await _ny_has_bell(db, user_id)
+    if bell:
         new_pending = pending + gained
         new_updated = last_dt + timedelta(seconds=gained * 3600.0 / rate)
+    else:
+        cap = rate * NY_TREE_CAP_HOURS
+        if pending + gained >= cap:
+            new_pending = cap
+            new_updated = now
+        else:
+            new_pending = pending + gained
+            new_updated = last_dt + timedelta(seconds=gained * 3600.0 / rate)
     await db.execute(
         "UPDATE ny_trees SET pending = ?, updated_at = ? WHERE user_id = ?",
         (new_pending, new_updated.isoformat(), user_id)
     )
     await db.commit()
+    if bell:
+        await _ny_bell_flush(db, user_id)
+
+
+async def _ny_bell_flush(db, user_id: int):
+    async with db.execute("SELECT pending FROM ny_trees WHERE user_id = ?", (user_id,)) as cur:
+        row = await cur.fetchone()
+    amount = row[0] if row else 0
+    if amount and amount > 0:
+        await db.execute("UPDATE ny_trees SET pending = 0 WHERE user_id = ?", (user_id,))
+        await db.execute("UPDATE ny_users SET snowflakes = snowflakes + ? WHERE user_id = ?", (amount, user_id))
+        await db.commit()
 
 
 async def ny_tree_view(user_id: int) -> dict:
@@ -3059,6 +3087,41 @@ async def ny_throw_snowball(user_id: int, target_id: int) -> str:
     return 'ok'
 
 
+async def ny_throw_elf(user_id: int, target_id: int) -> tuple:
+    from config import NY_ELF_SNOWBALLS, NY_THROW_PER_DAY
+    if user_id == target_id:
+        return ('self', 0)
+    await ny_ensure(user_id)
+    if await ny_get_item(user_id, 'elf') < 1:
+        return ('no_elf', 0)
+    today = get_msk_date()
+    async with aiosqlite.connect(DATABASE_PATH) as db:
+        async with db.execute(
+            "SELECT throws_date, throws_today FROM ny_users WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        throws_date, throws_today = row
+        if throws_date != today:
+            throws_date, throws_today = today, 0
+        if throws_today >= NY_THROW_PER_DAY:
+            return ('day_limit', 0)
+        await ny_spend_item(user_id, 'elf', 1)
+        await db.execute(
+            "UPDATE ny_users SET throws_date = ?, throws_today = throws_today + ? WHERE user_id = ?",
+            (throws_date, NY_ELF_SNOWBALLS, user_id)
+        )
+        await db.execute(
+            "UPDATE ny_users SET throws_total = COALESCE(throws_total, 0) + ? WHERE user_id = ?",
+            (NY_ELF_SNOWBALLS, user_id)
+        )
+        await db.commit()
+        async with db.execute("SELECT throws_total FROM ny_users WHERE user_id = ?", (user_id,)) as cur:
+            total = (await cur.fetchone())[0] or 0
+    await ny_add_snow(user_id, NY_ELF_SNOWBALLS)
+    await ny_add_snow(target_id, NY_ELF_SNOWBALLS)
+    return ('ok', total)
+
+
 async def ny_get_items(user_id: int) -> dict:
     await ny_ensure(user_id)
     async with aiosqlite.connect(DATABASE_PATH) as db:
@@ -3122,7 +3185,10 @@ async def ny_upgrade_ball(user_id: int, key: str) -> str:
 
 
 async def ny_buy(user_id: int, item: str, packs: int = 1) -> str:
-    from config import NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE, NY_SNOWBALL_RATE
+    from config import (
+        NY_GLINTWEIN_PRICE, NY_GLOVES_PRICE, NY_SNOWBALL_RATE,
+        NY_BELL_PRICE, NY_ELF_PRICE
+    )
     if packs < 1:
         packs = 1
     if item == 'gloves':
@@ -3131,6 +3197,12 @@ async def ny_buy(user_id: int, item: str, packs: int = 1) -> str:
         if not await ny_spend_snow(user_id, NY_GLOVES_PRICE):
             return 'no_snow'
         await ny_add_item(user_id, 'gloves', 1)
+    elif item == 'bell':
+        if await ny_get_item(user_id, 'bell') >= 1:
+            return 'have'
+        if not await ny_spend_snow(user_id, NY_BELL_PRICE):
+            return 'no_snow'
+        await ny_add_item(user_id, 'bell', 1)
     elif item == 'glintwein':
         if not await ny_spend_snow(user_id, NY_GLINTWEIN_PRICE * packs):
             return 'no_snow'
@@ -3139,6 +3211,10 @@ async def ny_buy(user_id: int, item: str, packs: int = 1) -> str:
         if not await ny_spend_snow(user_id, packs):
             return 'no_snow'
         await ny_add_item(user_id, 'snowball', NY_SNOWBALL_RATE * packs)
+    elif item == 'elf':
+        if not await ny_spend_snow(user_id, NY_ELF_PRICE * packs):
+            return 'no_snow'
+        await ny_add_item(user_id, 'elf', packs)
     else:
         return 'unknown'
     if await ny_task_done(user_id, 'ny_buy_shop'):

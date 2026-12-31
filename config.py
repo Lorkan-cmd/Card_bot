@@ -144,7 +144,13 @@ NY_ITEM_NAMES = {
     'gloves': '🧤 Перчатки',
     'snowball': '🌨 Снежок',
     'glintwein': '🍷 Глинтвейн',
+    'bell': '🔔 Колокольчик',
+    'elf': '🧝 Эльф-наёмник',
 }
+
+NY_BELL_PRICE = 150
+NY_ELF_PRICE = 40
+NY_ELF_SNOWBALLS = 10
 
 NY_NG_NAMES = ['Снежная', 'Пряничная', 'Волшебная', 'Полярная', 'Аврора', 'Дед Мороз']
 NY_NG_WEIGHTS = {
@@ -180,17 +186,17 @@ NY_GARLAND_TASKS = 25
 NY_DAILY_TASKS = {
     'ny_collect_tree': {'name': '🎄 Собрать снежинки с ёлки', 'reward': {'snow': 10}},
     'ny_three_tasks': {'name': '🎯 Выполнить 3 НГ-задания', 'reward': {'snow': 25}},
-    'ny_rare_card': {'name': '🎴 Карточка реже Необычной из /collect', 'reward': {'items': {'ball_common': 1}}},
+    'ny_rare_card': {'name': '🎴 Получить карточку реже Необычной из /collect', 'reward': {'items': {'ball_common': 1}}},
     'ny_throw1': {'name': '🌨 Бросить снежок в друга', 'reward': {'snow': 5}},
-    'ny_buy_shop': {'name': '🛒 Купить в НГ-лавке', 'reward': {'snow': 10}},
-    'ny_streak3': {'name': '🔥 Серия 3+ дня', 'reward': {'items': {'ball_color': 1}}},
+    'ny_buy_shop': {'name': '🛒 Купить что-нибудь в НГ-лавке', 'reward': {'snow': 10}},
+    'ny_streak3': {'name': 'Дойдите до: 🔥 Серия 3+ дня', 'reward': {'items': {'ball_color': 1}}},
     'ny_throw10': {'name': '🌨 Бросить 10 снежков', 'reward': {'items': {'ball_color': 1}}},
 }
 NY_ONCE_TASKS = {
     'ny_hang_first': {'name': '🎄 Повесить первый шар', 'reward': {'items': {'ball_common': 1}}},
     'ny_gift_ball': {'name': '🎁 Подарить шар другу', 'reward': {'items': {'ball_color': 1}}},
-    'ny_card_myth': {'name': '🎴 Карточка реже Сказочной', 'reward': {'items': {'ball_magic': 1}}},
-    'ny_auction10k': {'name': '🏆 Продать на аукционе дороже 10000', 'reward': {'items': {'ball_magic': 1}}},
+    'ny_card_myth': {'name': '🎴 Получить карточку реже Сказочной', 'reward': {'items': {'ball_magic': 1}}},
+    'ny_auction10k': {'name': '🏆 Продать карточку на аукционе дороже 10000', 'reward': {'items': {'ball_magic': 1}}},
     'ny_throw50': {'name': '🌨 Бросить 50 снежков', 'reward': {'items': {'ball_magic': 1}}},
-    'ny_first_ng': {'name': '🎴 Первая NG-карточка', 'reward': {'snow': 100}},
+    'ny_first_ng': {'name': '🎴 Получить первую NG-карточку', 'reward': {'snow': 100}},
 }
