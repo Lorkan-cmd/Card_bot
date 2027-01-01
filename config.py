@@ -269,3 +269,7 @@ NY_ITEM_NAMES['chest'] = '🎁 Шкатулка победителя'
 # Жетонов на уровень N: N-1 (уровень 3 = 1 жетон, 4 = 2 жетона, ...)
 PVP_UPGRADE_TOKEN_START_LEVEL = 2  # с какого уровня нужны жетоны
 PVP_FIELD_SIZE = 10  # Размер поля 10x10
+PVP_REWARD_WIN = 50
+PVP_REWARD_LOSE = 10
+PVP_REWARD_PER_KILL = 10
+PVP_REWARD_PER_SURVIVE = 10
