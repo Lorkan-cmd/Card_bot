@@ -26,6 +26,9 @@ from config import DATABASE_PATH
 logger = logging.getLogger(__name__)
 router = Router()
 
+# ВАЖНО: константы ДО их использования в функциях!
+UPGRADE_COSTS = [10, 30, 60, 120, 200, 300, 400, 500, 600, 800]
+
 
 class PvpChallenge(StatesGroup):
     target = State()
@@ -154,7 +157,6 @@ async def pvp_buy(callback: CallbackQuery, state: FSMContext):
              cfg['speed'])
         )
         await db.commit()
-        # Получаем ID только что созданного снеговика
         async with db.execute("SELECT last_insert_rowid()") as cur:
             snowman_id = (await cur.fetchone())[0]
 
@@ -188,7 +190,7 @@ async def skip_snowman_name(message: Message, state: FSMContext):
     await state.clear()
 
 
-# === Коллекция ===
+# === Коллекция (С ЦЕНОЙ ПРОКАЧКИ!) ===
 @router.callback_query(F.data == "pvp:collection")
 async def pvp_collection(callback: CallbackQuery):
     if not await _gate(callback):
@@ -227,6 +229,8 @@ async def pvp_collection(callback: CallbackQuery):
         builder.button(text=f"✏️ Переименовать", callback_data=f"pvp:rename:{sm_id}")
     builder.button(text="⬅️ Назад", callback_data="pvp:menu")
     builder.adjust(2)
+    await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+    await callback.answer()
 
 
 # === Переименование ===
@@ -242,9 +246,6 @@ async def pvp_rename_start(callback: CallbackQuery, state: FSMContext):
 
 
 # === Прокачка ===
-UPGRADE_COSTS = [10, 30, 60, 120, 200, 300, 400, 500, 600, 800]
-
-
 @router.callback_query(F.data.startswith("pvp:upgrade:"))
 async def pvp_upgrade(callback: CallbackQuery):
     if not await _gate(callback):
@@ -412,11 +413,13 @@ async def process_challenge(message: Message, state: FSMContext, bot: Bot):
         await state.clear()
         return
 
+    # ВАЖНО: run_battle возвращает tuple (atk_text, def_text)
     atk_result, def_result = await run_battle(uid, target_id, bot)
     await state.clear()
     await message.answer(atk_result, parse_mode="HTML")
     try:
-        await bot.send_message(target_id, f"⚔️ <b>На тебя напал {message.from_user.first_name}!</b>\n\n{def_result}", parse_mode="HTML")
+        await bot.send_message(target_id, f"⚔️ <b>На тебя напал {message.from_user.first_name}!</b>\n\n{def_result}",
+                               parse_mode="HTML")
     except Exception:
         pass
 
@@ -426,8 +429,8 @@ async def challenge_invalid(message: Message):
     await message.answer("❌ Введи @username или ID текстом.")
 
 
-# === Логика боя с новыми наградами ===
-async def run_battle(attacker_id: int, defender_id: int, bot: Bot) -> str:
+# === Логика боя (возвращает tuple из двух текстов!) ===
+async def run_battle(attacker_id: int, defender_id: int, bot: Bot) -> tuple:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         async with db.execute(
                 "SELECT s.id, s.class_key, s.hp, s.max_hp, s.armor, s.max_armor, s.damage, s.speed, s.level, s.name FROM pvp_teams t JOIN pvp_snowmen s ON t.snowman_id = s.id WHERE t.user_id = ? ORDER BY t.slot",
@@ -452,49 +455,84 @@ async def run_battle(attacker_id: int, defender_id: int, bot: Bot) -> str:
     atk_alive = _has_alive(atk_team)
     winner_id = attacker_id if atk_alive else defender_id
     loser_id = defender_id if atk_alive else attacker_id
-    winner_team = atk_team if atk_alive else def_team
-    loser_team = def_team if atk_alive else atk_team
 
-    # Формируем два разных текста — для атакующего и защитника
+    # Подсчёт наград
     atk_survived = sum(1 for f in atk_team if f['alive'])
     def_survived = sum(1 for f in def_team if f['alive'])
     atk_killed = len(def_team) - def_survived
     def_killed = len(atk_team) - atk_survived
 
-    # Награды
-    winner_reward = PVP_REWARD_WIN + (atk_survived if winner_id == attacker_id else def_survived) * PVP_REWARD_PER_SURVIVE
+    # Награды победителю
+    winner_survived = atk_survived if winner_id == attacker_id else def_survived
+    winner_reward = PVP_REWARD_WIN + winner_survived * PVP_REWARD_PER_SURVIVE
     await ny_add_snow(winner_id, winner_reward)
     await ny_add_chests(winner_id, 1)
 
-    loser_reward = PVP_REWARD_LOSE + (def_killed if loser_id == defender_id else atk_killed) * PVP_REWARD_PER_KILL
+    # Награды проигравшему
+    loser_killed = def_killed if loser_id == defender_id else atk_killed
+    loser_reward = PVP_REWARD_LOSE + loser_killed * PVP_REWARD_PER_KILL
     await ny_add_snow(loser_id, loser_reward)
 
     # Статистика
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute("INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING", (winner_id,))
-        await db.execute("INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING", (loser_id,))
-        await db.execute("UPDATE pvp_stats SET wins = wins + 1, win_streak = win_streak + 1, best_streak = MAX(best_streak, win_streak + 1) WHERE user_id = ?", (winner_id,))
+        await db.execute(
+            "INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING",
+            (winner_id,))
+        await db.execute(
+            "INSERT INTO pvp_stats (user_id, wins, losses, win_streak, best_streak) VALUES (?, 0, 0, 0, 0) ON CONFLICT(user_id) DO NOTHING",
+            (loser_id,))
+        await db.execute(
+            "UPDATE pvp_stats SET wins = wins + 1, win_streak = win_streak + 1, best_streak = MAX(best_streak, win_streak + 1) WHERE user_id = ?",
+            (winner_id,))
         await db.execute("UPDATE pvp_stats SET losses = losses + 1, win_streak = 0 WHERE user_id = ?", (loser_id,))
-        await db.execute("INSERT INTO pvp_matches (attacker_id, defender_id, attacker_team, defender_team, turn, winner_id, status) VALUES (?, ?, ?, ?, ?, ?, 'finished')", (attacker_id, defender_id, json.dumps([r[1] for r in atk_rows]), json.dumps([r[1] for r in def_rows]), round_num, winner_id))
+        await db.execute(
+            "INSERT INTO pvp_matches (attacker_id, defender_id, attacker_team, defender_team, turn, winner_id, status) VALUES (?, ?, ?, ?, ?, ?, 'finished')",
+            (attacker_id, defender_id, json.dumps([r[1] for r in atk_rows]), json.dumps([r[1] for r in def_rows]),
+             round_num, winner_id))
         await db.commit()
 
+    # ВАЖНО: формируем ДВА РАЗНЫХ текста — для атакующего и защитника
     # Текст для атакующего
-    atk_text = (
-        f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
-        f"{'🏆 Ты победил!' if winner_id == attacker_id else '💀 Ты проиграл!'}\n"
-        f"{'+' + str(winner_reward) + ' ❄' if winner_id == attacker_id else '+' + str(loser_reward) + ' ❄'}\n"
-        f"{'🎁 +1 шкатулка победителя' if winner_id == attacker_id else ''}\n\n"
-        f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
-    )
+    if winner_id == attacker_id:
+        atk_text = (
+                f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+                f"🏆 <b>Ты победил!</b>\n"
+                f"   +{PVP_REWARD_WIN} ❄ базовая награда\n"
+                f"   +{winner_survived * PVP_REWARD_PER_SURVIVE} ❄ за {winner_survived} выживших\n"
+                f"   🎁 +1 шкатулка победителя\n"
+                f"   💰 Итого: <b>{winner_reward} ❄</b>\n\n"
+                f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+        )
+    else:
+        atk_text = (
+                f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+                f"💀 <b>Ты проиграл!</b>\n"
+                f"   +{PVP_REWARD_LOSE} ❄ базовое утешение\n"
+                f"   +{loser_killed * PVP_REWARD_PER_KILL} ❄ за {loser_killed} убитых врагов\n"
+                f"   💰 Итого: <b>{loser_reward} ❄</b>\n\n"
+                f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+        )
 
     # Текст для защитника
-    def_text = (
-        f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
-        f"{'🏆 Ты победил!' if winner_id == defender_id else '💀 Ты проиграл!'}\n"
-        f"{'+' + str(winner_reward) + ' ❄' if winner_id == defender_id else '+' + str(loser_reward) + ' ❄'}\n"
-        f"{'🎁 +1 шкатулка победителя' if winner_id == defender_id else ''}\n\n"
-        f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
-    )
+    if winner_id == defender_id:
+        def_text = (
+                f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+                f"🏆 <b>Ты победил!</b>\n"
+                f"   +{PVP_REWARD_WIN} ❄ базовая награда\n"
+                f"   +{winner_survived * PVP_REWARD_PER_SURVIVE} ❄ за {winner_survived} выживших\n"
+                f"   🎁 +1 шкатулка победителя\n"
+                f"   💰 Итого: <b>{winner_reward} ❄</b>\n\n"
+                f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+        )
+    else:
+        def_text = (
+                f"⚔️ <b>Бой завершён за {round_num} раунд(ов)!</b>\n\n"
+                f"💀 <b>Ты проиграл!</b>\n"
+                f"   +{PVP_REWARD_LOSE} ❄ базовое утешение\n"
+                f"   +{loser_killed * PVP_REWARD_PER_KILL} ❄ за {loser_killed} убитых врагов\n"
+                f"   💰 Итого: <b>{loser_reward} ❄</b>\n\n"
+                f"<b>Ход боя:</b>\n" + "\n".join(log[-15:])
+        )
 
     return atk_text, def_text
 
@@ -602,7 +640,6 @@ async def pvp_chest_open(callback: CallbackQuery):
         await callback.answer("❌ Не удалось открыть шкатулку", show_alert=True)
         return
 
-    # Генерация дропов
     rewards = []
     for drop in PVP_CHEST_DROPS:
         drop_type = drop[0]
@@ -621,7 +658,6 @@ async def pvp_chest_open(callback: CallbackQuery):
                 if count > 0:
                     rewards.append((item_key, count))
 
-    # Выдача наград
     async with aiosqlite.connect(DATABASE_PATH) as db:
         for item_key, count in rewards:
             if item_key == 'ball_common':
@@ -646,7 +682,6 @@ async def pvp_chest_open(callback: CallbackQuery):
                                  (count, callback.from_user.id))
         await db.commit()
 
-    # Формирование текста
     text = "🎁 <b>Шкатулка победителя открыта!</b>\n\n"
     if rewards:
         for item_key, count in rewards:
