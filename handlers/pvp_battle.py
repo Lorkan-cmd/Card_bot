@@ -7,7 +7,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.exceptions import MessageNotModified
 from config import (
     PVP_SNOWMEN_CLASSES, PVP_TEAM_SIZE, PVP_FIELD_SIZE,
     PVP_REWARD_WIN, PVP_REWARD_LOSE
@@ -26,8 +25,8 @@ active_battles = {}
 
 class BattleState(StatesGroup):
     in_battle = State()
-    battle_msg_id = State()  # ID сообщения с полем, чтобы его редактировать
-    selected_sm_idx = State()  # Индекс выбранного снеговика (-1 если не выбран)
+    battle_msg_id = State()
+    selected_sm_idx = State()
 
 
 # === Создание боя ===
@@ -95,21 +94,19 @@ def render_field(battle: dict, viewer_id: int, selected_idx: int = -1) -> str:
         for x in range(PVP_FIELD_SIZE):
             cell = field[y][x]
             if cell is None:
-                row_text += "⬜"  # Пустая клетка
+                row_text += "⬜"
             else:
                 cfg = PVP_SNOWMEN_CLASSES[cell['class_key']]
-                # Проверяем, является ли эта клетка ВЫБРАННЫМ снеговиком
                 is_selected = (selected_idx != -1 and team[selected_idx]['x'] == x and team[selected_idx]['y'] == y)
 
                 if is_selected:
-                    row_text += f"🔹{cfg['emoji']}"  # 🔹 Выбранный тобой снеговик
+                    row_text += f"🔹{cfg['emoji']}"
                 elif (is_attacker and cell['x'] == 0) or (not is_attacker and cell['x'] == PVP_FIELD_SIZE - 1):
-                    row_text += f"🟦{cfg['emoji']}"  # 🟦 Твой союзник
+                    row_text += f"🟦{cfg['emoji']}"
                 else:
-                    row_text += f"🟥{cfg['emoji']}"  # 🟥 Враг
+                    row_text += f"🟥{cfg['emoji']}"
         text += row_text + "\n"
 
-    # Легенда и статус команды
     text += "\n<b>Легенда:</b> 🔹 Выбран | 🟦 Твой | 🟥 Враг | ⬜ Пусто\n"
     text += "<b>Твоя команда:</b>\n"
     for i, sm in enumerate(team):
@@ -126,7 +123,7 @@ def render_field(battle: dict, viewer_id: int, selected_idx: int = -1) -> str:
     return text
 
 
-# === Обновление интерфейса (РЕДАКТИРОВАНИЕ сообщения) ===
+# === Обновление интерфейса ===
 async def update_battle_ui(battle: dict, state: FSMContext, user_id: int):
     data = await state.get_data()
     msg_id = data.get('battle_msg_id')
@@ -135,7 +132,6 @@ async def update_battle_ui(battle: dict, state: FSMContext, user_id: int):
     text = render_field(battle, user_id, selected_idx)
     builder = InlineKeyboardBuilder()
 
-    # Если снеговик выбран, показываем действия с ним, иначе общие кнопки
     if selected_idx != -1:
         builder.button(text="⬆️ Вверх", callback_data="battle:move:up")
         builder.button(text="⬇️ Вниз", callback_data="battle:move:down")
@@ -159,13 +155,10 @@ async def update_battle_ui(battle: dict, state: FSMContext, user_id: int):
                 parse_mode="HTML"
             )
         else:
-            # Первый рендер (если msg_id еще нет)
             msg = await state.bot.send_message(user_id, text, reply_markup=builder.as_markup(), parse_mode="HTML")
             await state.update_data(battle_msg_id=msg.message_id)
-    except MessageNotModified:
-        pass  # Игнорируем, если сообщение не изменилось
-    except Exception as e:
-        logger.error(f"Ошибка обновления UI боя: {e}")
+    except Exception:
+        pass
 
 
 # === Запуск боя ===
@@ -187,14 +180,12 @@ async def cmd_test_battle(message: Message, state: FSMContext):
 async def battle_select(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
-    if not battle: return
+    if not battle:
+        await callback.answer("❌ Бой не найден", show_alert=True)
+        return
 
     is_attacker = callback.from_user.id == battle['attacker_id']
     team = battle['attacker_team'] if is_attacker else battle['defender_team']
-
-    # Находим первый доступный снеговик для авто-выбора, или просто обновляем UI
-    # Для простоты: просто сбрасываем выбор и показываем поле, пользователь нажимает на кнопку в списке
-    # Но лучше сделать выбор через inline-кнопки под полем.
 
     text = "🎯 <b>Выбери снеговика для действия:</b>\n\n"
     builder = InlineKeyboardBuilder()
@@ -211,7 +202,7 @@ async def battle_select(callback: CallbackQuery, state: FSMContext):
 
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
-    except MessageNotModified:
+    except Exception:
         pass
     await callback.answer()
 
@@ -220,7 +211,9 @@ async def battle_select(callback: CallbackQuery, state: FSMContext):
 async def battle_pick(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
-    if not battle: return
+    if not battle:
+        await callback.answer("❌ Бой не найден", show_alert=True)
+        return
 
     idx = int(callback.data.split(":")[2])
     await state.update_data(selected_sm_idx=idx)
@@ -232,7 +225,9 @@ async def battle_pick(callback: CallbackQuery, state: FSMContext):
 async def battle_deselect(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
-    if not battle: return
+    if not battle:
+        await callback.answer("❌ Бой не найден", show_alert=True)
+        return
 
     await state.update_data(selected_sm_idx=-1)
     await update_battle_ui(battle, state, callback.from_user.id)
@@ -245,12 +240,18 @@ async def battle_move(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
     selected_idx = data.get('selected_sm_idx', -1)
-    if not battle or selected_idx == -1: return
+    if not battle or selected_idx == -1:
+        await callback.answer("❌ Сначала выбери снеговика", show_alert=True)
+        return
 
     direction = callback.data.split(":")[2]
     is_attacker = callback.from_user.id == battle['attacker_id']
     team = battle['attacker_team'] if is_attacker else battle['defender_team']
     sm = team[selected_idx]
+
+    if sm['has_moved']:
+        await callback.answer("❌ Этот снеговик уже перемещался в этом ходу", show_alert=True)
+        return
 
     dx, dy = 0, 0
     if direction == "up":
@@ -273,7 +274,6 @@ async def battle_move(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Эта клетка занята!", show_alert=True)
         return
 
-    # Выполняем перемещение
     battle['field'][sm['y']][sm['x']] = None
     sm['x'] = new_x
     sm['y'] = new_y
@@ -293,9 +293,22 @@ async def battle_attack_select(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
     selected_idx = data.get('selected_sm_idx', -1)
-    if not battle or selected_idx == -1: return
+    if not battle or selected_idx == -1:
+        await callback.answer("❌ Сначала выбери снеговика", show_alert=True)
+        return
 
     is_attacker = callback.from_user.id == battle['attacker_id']
+    atk_team = battle['attacker_team'] if is_attacker else battle['defender_team']
+    sm = atk_team[selected_idx]
+
+    if sm['has_attacked']:
+        await callback.answer("❌ Этот снеговик уже атаковал в этом ходу", show_alert=True)
+        return
+
+    if sm['damage'] == 0:
+        await callback.answer("❌ Этот снеговик не может атаковать (урон 0)", show_alert=True)
+        return
+
     targets = battle['defender_team'] if is_attacker else battle['attacker_team']
     alive_targets = [(i, t) for i, t in enumerate(targets) if t['alive']]
 
@@ -316,7 +329,7 @@ async def battle_attack_select(callback: CallbackQuery, state: FSMContext):
 
     try:
         await callback.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
-    except MessageNotModified:
+    except Exception:
         pass
     await callback.answer()
 
@@ -327,7 +340,9 @@ async def battle_attack_exec(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
     selected_idx = data.get('selected_sm_idx', -1)
-    if not battle or selected_idx == -1: return
+    if not battle or selected_idx == -1:
+        await callback.answer("❌ Бой не найден", show_alert=True)
+        return
 
     target_idx = int(callback.data.split(":")[2])
     is_attacker = callback.from_user.id == battle['attacker_id']
@@ -360,7 +375,7 @@ async def battle_attack_exec(callback: CallbackQuery, state: FSMContext):
     if await check_victory(battle, state):
         return
 
-    await state.update_data(selected_sm_idx=-1)  # Сбрасываем выбор после атаки
+    await state.update_data(selected_sm_idx=-1)
     await update_battle_ui(battle, state, callback.from_user.id)
     await callback.answer(f"⚔️ Нанесено {actual_dmg} урона!")
 
@@ -370,7 +385,9 @@ async def battle_attack_exec(callback: CallbackQuery, state: FSMContext):
 async def battle_end_turn(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     battle = active_battles.get(data.get('match_id'))
-    if not battle: return
+    if not battle:
+        await callback.answer("❌ Бой не найден", show_alert=True)
+        return
 
     if battle['current_turn'] == 'attacker':
         battle['current_turn'] = 'defender'
@@ -405,16 +422,21 @@ async def check_victory(battle: dict, state: FSMContext) -> bool:
         await ny_add_chests(winner_id, 1)
         await ny_add_snow(loser_id, PVP_REWARD_LOSE)
 
-        winner_text = "🏆 <b>ПОБЕДА!</b>\nТвоя команда уничтожила врага!\n+50 ❄ и 🎁 Шкатулка"
-        loser_text = "💀 <b>ПОРАЖЕНИЕ...</b>\nТвоя команда разбита.\n+10 ❄ утешения"
+        data = await state.get_data()
+        msg_id = data.get('battle_msg_id')
 
-        msg_id = (await state.get_data()).get('battle_msg_id')
+        winner_text = "🏆 <b>ПОБЕДА!</b>\n\nТвоя команда уничтожила врага!\n\n💰 Награда:\n+50 ❄ базовая награда\n🎁 +1 шкатулка победителя"
+        loser_text = "💀 <b>ПОРАЖЕНИЕ...</b>\n\nТвоя команда разбита.\n\n💰 Утешение:\n+10 ❄"
+
         try:
-            if battle['attacker_id'] != 999999:
-                await state.bot.edit_message_text(chat_id=battle['attacker_id'], message_id=msg_id,
-                                                  text=winner_text if winner_id == battle[
-                                                      'attacker_id'] else loser_text, parse_mode="HTML")
-        except:
+            if battle['attacker_id'] != 999999 and msg_id:
+                await state.bot.edit_message_text(
+                    chat_id=battle['attacker_id'],
+                    message_id=msg_id,
+                    text=winner_text if winner_id == battle['attacker_id'] else loser_text,
+                    parse_mode="HTML"
+                )
+        except Exception:
             pass
 
         await state.clear()
