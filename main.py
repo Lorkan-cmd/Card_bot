@@ -35,6 +35,7 @@ USER_COMMANDS = [
     BotCommand(command="referral", description="Пригласить друга"),
     BotCommand(command="promo", description="Промокод"),
     BotCommand(command="pvp", description="Снежная битва (PvP)"),
+    BotCommand(command="testbattle", description="Тестовый бой на поле"),
 ]
 
 async def set_commands(bot: Bot):
@@ -90,7 +91,6 @@ async def main():
     await dp.start_polling(bot)
 
 
-# === Фоновые задачи ===
 async def auction_checker(bot: Bot):
     while True:
         try:
