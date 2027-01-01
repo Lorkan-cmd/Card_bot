@@ -227,6 +227,15 @@ PVP_SNOWMEN_CLASSES = {
         'ability': 'stun', 'emoji': '💣'
     },
 }
+# Дальность атаки по классам (в клетках)
+PVP_ATTACK_RANGE = {
+    'fighter': 1,      # Ближний бой
+    'defender': 1,     # Ближний бой
+    'worker': 1,       # Ближний бой
+    'shooter': 4,      # Дальний бой
+    'grenadier': 2,    # Средний бой
+    'healer': 2,       # Лечение союзников
+}
 
 PVP_SNOWMAN_PRICES = {
     'defender': 200, 'fighter': 150, 'worker': 180,
